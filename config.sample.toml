@@ -25,7 +25,7 @@ client-id = "example"			# the client registered with the provider
 #tls.cert = "/path/to/cert.pem"			# a PEM certificate to trust beside the platform's
 #tls.client.cert = "/path/to/client.pem"	# a PEM client certificate, for mutual TLS
 #tls.client.key = "/path/to/client.key.pem"	# its PEM private key, PKCS#8 under native-tls
-#alpn = ["http/1.1"]				# the default, kept by an empty list; a list of your own replaces it
+#alpn = ["http/1.1"]				# none otherwise, for a middlebox refusing a handshake without ALPN
 
 storage.read.command = "exit 127"	# prints the stored token JSON
 storage.write.command = "exit 127"	# receives the token JSON on stdin

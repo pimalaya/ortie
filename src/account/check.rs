@@ -206,8 +206,7 @@ fn reach(account: &Account, url: &Url) -> Result<()> {
     let host = &url[Position::BeforeHost..Position::AfterPort];
     let request = format!("HEAD {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
 
-    let net = account.net.clone();
-    let mut app = App::with_terminal(&net);
+    let mut app = App::with_terminal(&account.net);
     let answer = app.run(|io| status_line(io, endpoint, request))?;
 
     let answer = String::from_utf8_lossy(&answer);

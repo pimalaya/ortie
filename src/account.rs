@@ -102,8 +102,8 @@ pub struct Account {
     pub grant: GrantConfig,
     /// The `tls` table, which `account check` reports.
     pub tls: TlsConfig,
-    /// ALPN identifiers offered during the TLS handshake, io-http's
-    /// default `http/1.1` when empty.
+    /// ALPN identifiers offered during the TLS handshake, none when
+    /// empty.
     pub alpn: Vec<String>,
     /// The network settings the exchanges run with, projected from the
     /// `tls` table, the proxy coming from the environment.
@@ -201,15 +201,11 @@ impl Account {
     }
 
     /// The OAuth session of the client at `token_endpoint`, with no secret
-    /// yet, offering the account's ALPN identifiers, or io-http's default
-    /// `http/1.1` when it names none.
+    /// yet, offering the account's ALPN identifiers, none when it names
+    /// none.
     pub fn oauth_session(&self, token_endpoint: Url) -> Oauth20Session {
         let mut session = Oauth20Session::new(token_endpoint, self.client_id.as_str());
-
-        if !self.alpn.is_empty() {
-            session.http.alpn = self.alpn.clone();
-        }
-
+        session.http.alpn = self.alpn.clone();
         session
     }
 

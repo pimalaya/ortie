@@ -547,8 +547,7 @@ pub(crate) fn request_device_authorization(
         scope: BTreeSet::from_iter(account.scopes.iter().map(|s| Cow::from(s.as_str()))),
     };
 
-    let net = account.net.clone();
-    let mut app = App::with_terminal(&net);
+    let mut app = App::with_terminal(&account.net);
 
     let mut session = account.oauth_session(token_endpoint.clone());
     session.client_secret = account.client_secret(&mut app)?;
@@ -576,8 +575,7 @@ pub(crate) fn complete_device_token_poll(
     token_endpoint: &Url,
     device: &Oauth20DeviceAuthSuccessParams,
 ) -> Result<TokenIssuedOutput> {
-    let net = account.net.clone();
-    let mut app = App::with_terminal(&net);
+    let mut app = App::with_terminal(&account.net);
 
     let mut session = account.oauth_session(token_endpoint.clone());
     session.client_secret = account.client_secret(&mut app)?;
@@ -632,8 +630,7 @@ pub(crate) fn request_client_credentials_token(
         return Err(error::endpoint_missing("endpoints.token"));
     };
 
-    let net = account.net.clone();
-    let mut app = App::with_terminal(&net);
+    let mut app = App::with_terminal(&account.net);
     let mut session = account.oauth_session(token_endpoint);
 
     if account.grant == GrantConfig::ClientCredentialsJwt {

@@ -48,8 +48,7 @@ impl TokenRevokeCommand {
             ),
         };
 
-        let net = account.net.clone();
-        let mut app = App::with_terminal(&net);
+        let mut app = App::with_terminal(&account.net);
 
         let mut session = account.oauth_session(endpoint.clone());
         session.client_secret = account.client_secret(&mut app)?;

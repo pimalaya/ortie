@@ -20,8 +20,8 @@
 use std::{collections::HashMap, fmt, path::PathBuf};
 
 use anyhow::Result;
-use io_free::run::Run;
-use io_free_hosts::net::view::NetView;
+use io_free::{fs::path::FsPath, run::Run};
+use io_free_hosts::fs::std::fs_path_from_std;
 use pimalaya_config::{
     command::CommandConfig,
     net::TlsConfig,
@@ -36,7 +36,7 @@ use serde::{
 };
 use url::Url;
 
-use crate::app::App;
+use crate::app::{App, AppConfig};
 
 /// Root of the TOML configuration file.
 #[derive(Debug, Default, Deserialize)]
@@ -53,13 +53,8 @@ impl Config {
     /// A missing configuration fails with pimalaya-config's
     /// `ConfigMissingError` itself, which the welcome looks for.
     pub fn load(paths: &[PathBuf]) -> Result<Self> {
-        let paths: Vec<String> = paths
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect();
-
-        let net = NetView::default();
-        let mut app = App::new(&net);
+        let paths: Vec<FsPath> = paths.iter().map(|path| fs_path_from_std(path)).collect();
+        let mut app = App::new(&AppConfig::default());
 
         match app.run(|io| toml::load::<Self, _>(io, &paths)) {
             Ok(config) => Ok(config),
@@ -124,7 +119,7 @@ pub struct AccountConfig {
     ///
     /// An OAuth 2.0 endpoint is plain HTTPS and registers no
     /// identifier; `["http/1.1"]` is the one meaningful override, for a
-    /// middlebox refusing a handshake without ALPN. Only rustls reads it.
+    /// middlebox refusing a handshake without ALPN.
     #[serde(default)]
     pub alpn: Vec<String>,
     /// OAuth 2.0 scopes requested for the access token.
@@ -426,7 +421,7 @@ storage.write.command = ["tee", "token.json"]
     }
 
     #[test]
-    fn an_account_naming_neither_offers_http_1_1_through_the_system_proxy() {
+    fn an_account_naming_neither_offers_no_alpn_through_the_system_proxy() {
         let account = runtime(
             r#"
 [accounts.test]
@@ -444,7 +439,7 @@ storage.write.command = ["tee", "token.json"]
         assert!(matches!(profile.proxy, NetProxy::System));
 
         let endpoint = Url::parse("https://login.example.com/token").unwrap();
-        assert_eq!(account.oauth_session(endpoint).http.alpn, ["http/1.1"]);
+        assert!(account.oauth_session(endpoint).http.alpn.is_empty());
     }
 
     /// The `tls` string Ortie read until 3.0.0 is refused by serde as any

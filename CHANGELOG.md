@@ -12,8 +12,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - Changed a device wait (`auth get` on the device grant in a terminal, `auth resume <DEVICE_CODE>`) to go on polling after a network failure, the interval doubling up to one minute, until the device code expires (RFC 8628 section 3.5), where it failed at the first one. A refusal still ends it at once. This is io-oauth's device wait.
 
-- Changed the default of `alpn` to io-http's `["http/1.1"]`, offered by every HTTPS connection whose account names no list or an empty one, where none was offered; a list of your own replaces it. The environment's proxy stays the only proxy Ortie uses: `https_proxy`, then `all_proxy`, for these HTTPS endpoints, `no_proxy` and the loopback bypass unchanged.
-
 - Changed `alpn` to reach native-tls as well, which now offers the configured identifiers where it ignored them.
 
 - Changed the requests' `Host` header to leave out the scheme's default port, as io-http writes it.

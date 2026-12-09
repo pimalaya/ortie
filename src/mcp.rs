@@ -945,8 +945,7 @@ fn request_device_token(
     token_endpoint: &Url,
     device: &Oauth20DeviceAuthSuccessParams,
 ) -> Result<Oauth20AccessTokenResponse> {
-    let net = account.net.clone();
-    let mut app = App::with_terminal(&net);
+    let mut app = App::with_terminal(&account.net);
 
     let mut session = account.oauth_session(token_endpoint.clone());
     session.client_secret = account.client_secret(&mut app)?;

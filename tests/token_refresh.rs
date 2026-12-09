@@ -4,7 +4,7 @@
 //! a mock token endpoint refusing the refresh token as `invalid_grant`,
 //! as a server rotating refresh tokens does once another process of the
 //! same account refreshed first, against no endpoint at all, and against
-//! an `https` one reading the ALPN protocols the connection offers.
+//! an `https` one reading the ALPN extension the connection sends.
 
 mod common;
 
@@ -137,22 +137,53 @@ fn start_client_hello_catcher() -> (SocketAddr, mpsc::Receiver<Vec<u8>>) {
     (addr, receiver)
 }
 
-/// Whether `hello` holds the ALPN protocol name `name`, written behind
-/// its one-byte length.
-fn offers(hello: &[u8], name: &str) -> bool {
-    let mut needle = vec![name.len() as u8];
-    needle.extend_from_slice(name.as_bytes());
-    hello.windows(needle.len()).any(|window| window == needle)
+/// The ALPN protocols the ClientHello handshake message `hello` offers,
+/// `None` when it carries no ALPN extension (RFC 7301 section 3.1).
+fn alpn_offered(hello: &[u8]) -> Option<Vec<String>> {
+    let u16_at = |at: usize| u16::from_be_bytes([hello[at], hello[at + 1]]) as usize;
+
+    let mut at = 4 + 2 + 32;
+    at += 1 + hello[at] as usize;
+    at += 2 + u16_at(at);
+    at += 1 + hello[at] as usize;
+
+    let end = at + 2 + u16_at(at);
+    at += 2;
+
+    while at < end {
+        let kind = u16_at(at);
+        let len = u16_at(at + 2);
+        let data = &hello[at + 4..at + 4 + len];
+        at += 4 + len;
+
+        if kind != 0x0010 {
+            continue;
+        }
+
+        let mut names = Vec::new();
+        let mut name = 2;
+
+        while name < data.len() {
+            let len = data[name] as usize;
+            let bytes = &data[name + 1..name + 1 + len];
+            names.push(String::from_utf8_lossy(bytes).into_owned());
+            name += 1 + len;
+        }
+
+        return Some(names);
+    }
+
+    None
 }
 
-/// An account naming no `alpn` offers io-http's `http/1.1`, which lets the
-/// environment's `https_proxy` apply; one naming its own offers that list
-/// alone.
+/// An account naming no `alpn`, or an empty list, sends no ALPN
+/// extension; one naming its own offers that list alone.
 #[test]
-fn an_account_without_alpn_offers_http_1_1() {
-    for (alpn, offered, not_offered) in [
-        ("", "http/1.1", "h2"),
-        ("alpn = [\"h2\"]", "h2", "http/1.1"),
+fn an_account_without_alpn_offers_none() {
+    for (alpn, offered) in [
+        ("", None),
+        ("alpn = []", None),
+        ("alpn = [\"h2\"]", Some(vec![String::from("h2")])),
     ] {
         let dir = TempDir::new().unwrap();
         let (addr, hello) = start_client_hello_catcher();
@@ -163,10 +194,6 @@ fn an_account_without_alpn_offers_http_1_1() {
         let _ = ortie(&config, &["token", "refresh"]);
 
         let hello = hello.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(offers(&hello, offered), "{alpn}: {offered} not offered");
-        assert!(
-            !offers(&hello, not_offered),
-            "{alpn}: {not_offered} offered"
-        );
+        assert_eq!(alpn_offered(&hello), offered, "{alpn}");
     }
 }

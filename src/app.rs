@@ -11,7 +11,7 @@
 //! the connections always had. The configuration itself loads on an
 //! `App` built from the default view, which opens no connection.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use io_free_hosts::net::view::NetView;
 
@@ -26,11 +26,22 @@ io_free::app! {
 /// How long a read waits for the server before the exchange fails.
 pub const NET_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-impl<'a> App<'a> {
+/// The configuration an [`App`] is built from: the network settings it
+/// shares.
+#[derive(Debug, Default)]
+pub struct AppConfig(pub Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for AppConfig {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
+}
+
+impl App<'static> {
     /// Builds the catalogue over `net`, lending the terminal to a secret
     /// command so that it can prompt.
-    pub fn with_terminal(net: &'a NetView) -> Self {
-        let mut app = Self::new(net);
+    pub fn with_terminal(net: &Arc<NetView>) -> Self {
+        let mut app = Self::new(&AppConfig(net.clone()));
         app.modules.process.terminal = true;
         app
     }
