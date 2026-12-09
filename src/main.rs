@@ -8,8 +8,10 @@
 //! ## Layering
 //!
 //! Ortie is a thin, config-driven front-end over [io-oauth], the OAuth
-//! engine: I/O-free coroutines organised per RFC plus the std-blocking
-//! Oauth20ClientStd pump. This repository is only the glue around it.
+//! engine: I/O-free coroutines organised per RFC, run through its
+//! `Oauth20Run` commands on the catalogue [`app`] declares, the io-free
+//! modules of [io-free-hosts] (network, environment, files, programs,
+//! clock). This repository is only the glue around it.
 //!
 //! What every Pimalaya CLI shares comes from [pimalaya-cli] (the flags,
 //! the printer, the welcome, the REPL loop, the MCP protocol) and
@@ -82,10 +84,12 @@
 //! exchanging one.
 //!
 //! [io-oauth]: https://docs.rs/io-oauth
+//! [io-free-hosts]: https://github.com/pimalaya/io-free-hosts
 //! [pimalaya-cli]: https://docs.rs/pimalaya-cli
 //! [pimalaya-config]: https://docs.rs/pimalaya-config
 
 mod account;
+mod app;
 mod auth;
 mod cli;
 mod config;
@@ -95,7 +99,7 @@ mod mcp;
 mod repl;
 mod token;
 
-use std::process;
+use std::{path::Path, process};
 
 use clap::CommandFactory;
 use pimalaya_cli::{
@@ -105,7 +109,7 @@ use pimalaya_cli::{
     printer::StdoutPrinter,
     welcome::{is_wanted, shipped_sample},
 };
-use pimalaya_config::toml::{ConfigMissingError, TomlConfig};
+use pimalaya_config::toml::ConfigMissingError;
 use simd_cpu::SimdCpu;
 
 use crate::{
@@ -148,7 +152,8 @@ fn main() {
         && is_wanted(&printer)
     {
         let sample = shipped_sample("ortie");
-        let welcome = cli::welcome(&missing.path, config_paths, sample.as_deref());
+        let path = Path::new(&missing.path);
+        let welcome = cli::welcome(path, config_paths, sample.as_deref());
         eprint!("{welcome}");
         process::exit(1);
     }

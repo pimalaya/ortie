@@ -167,7 +167,7 @@ pub(crate) fn take_account(
     account_name: Option<&str>,
 ) -> Result<Account> {
     let (name, account) = Config::load(config_paths)?.take_account(account_name)?;
-    Ok(Account::new(name, account))
+    Account::new(name, account)
 }
 
 /// The welcome a person meets when no configuration exists at `path`:
@@ -203,7 +203,7 @@ mod tests {
         let paths = [PathBuf::from("/nonexistent/ortie/config.toml")];
         let err = take_account(&paths, None).unwrap_err();
         let missing = err.downcast_ref::<ConfigMissingError>().unwrap();
-        assert_eq!(missing.path, paths[0]);
+        assert_eq!(missing.path, paths[0].to_string_lossy());
     }
 
     /// Ortie reports which accounts are marked default, so several are

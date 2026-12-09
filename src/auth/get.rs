@@ -34,10 +34,8 @@ use secrecy::ExposeSecret;
 use serde::{Serialize, Serializer};
 use url::{Host, Url};
 
-use pimalaya_config::secret::Secret;
-
 use io_oauth::{
-    client::{Oauth20ClientStd, await_redirect_on},
+    client::{Oauth20Run, redirect::oauth20_redirect_await_on},
     rfc6749::{
         auth_request::Oauth20AuthRequestParams,
         client_credentials::Oauth20ClientCredentialsRequestParams,
@@ -59,6 +57,7 @@ use io_oauth::{
 
 use crate::{
     account::{Account, bind_loopback},
+    app::App,
     auth::{disclosure::AuthDisclosure, resume::AuthResumeCommand},
     config::{GrantConfig, PkceConfig},
     error,
@@ -209,7 +208,11 @@ impl AuthGetCommand {
 
         let redirected = listener.and_then(|listener| {
             if !interrupt_handoff {
-                return Ok(await_redirect_on(&listener, &redirect_uri, Some(&state))?);
+                return Ok(oauth20_redirect_await_on(
+                    &listener,
+                    &redirect_uri,
+                    Some(&state),
+                )?);
             }
 
             let shutdown = Shutdown::install()?;
@@ -218,7 +221,8 @@ impl AuthGetCommand {
             let expected = state.clone();
 
             thread::spawn(move || {
-                let _ = sender.send(await_redirect_on(&listener, &uri, Some(&expected)));
+                let redirected = oauth20_redirect_await_on(&listener, &uri, Some(&expected));
+                let _ = sender.send(redirected);
             });
 
             loop {
@@ -543,15 +547,13 @@ pub(crate) fn request_device_authorization(
         scope: BTreeSet::from_iter(account.scopes.iter().map(|s| Cow::from(s.as_str()))),
     };
 
-    let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
-    let mut device_client = Oauth20ClientStd::connect(
-        device_endpoint.clone(),
-        &account.tls,
-        account.client_id.clone(),
-    )?;
-    device_client.client_secret = client_secret;
+    let net = account.net.clone();
+    let mut app = App::with_terminal(&net);
 
-    let device = match device_client.request_device_auth(&device_endpoint, params)? {
+    let mut session = account.oauth_session(token_endpoint.clone());
+    session.client_secret = account.client_secret(&mut app)?;
+
+    let device = match app.oauth20_device_auth_request(&mut session, &device_endpoint, params)? {
         Ok(device) => device,
         Err(res) => {
             return Err(error::oauth_error(
@@ -574,17 +576,15 @@ pub(crate) fn complete_device_token_poll(
     token_endpoint: &Url,
     device: &Oauth20DeviceAuthSuccessParams,
 ) -> Result<TokenIssuedOutput> {
-    let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
-    let mut client = Oauth20ClientStd::connect(
-        token_endpoint.clone(),
-        &account.tls,
-        account.client_id.clone(),
-    )?;
-    client.client_secret = client_secret;
+    let net = account.net.clone();
+    let mut app = App::with_terminal(&net);
+
+    let mut session = account.oauth_session(token_endpoint.clone());
+    session.client_secret = account.client_secret(&mut app)?;
 
     // NOTE: the outer Result is the transport, the inner one the token
     // body the server answered with.
-    match client.await_device_access_token(&account.tls, device) {
+    match app.oauth20_device_access_token_await(&mut session, device) {
         Ok(Ok(res)) => report_token_issued(account, &res),
         Ok(Err(res)) => Err(error::oauth_error(
             "Issue access token error",
@@ -632,8 +632,9 @@ pub(crate) fn request_client_credentials_token(
         return Err(error::endpoint_missing("endpoints.token"));
     };
 
-    let mut client =
-        Oauth20ClientStd::connect(token_endpoint, &account.tls, account.client_id.clone())?;
+    let net = account.net.clone();
+    let mut app = App::with_terminal(&net);
+    let mut session = account.oauth_session(token_endpoint);
 
     if account.grant == GrantConfig::ClientCredentialsJwt {
         let Some(key_path) = account.client_key.clone() else {
@@ -670,7 +671,7 @@ pub(crate) fn request_client_credentials_token(
             ..Default::default()
         };
 
-        let assertion = client.sign_jwt_bearer_assertion(
+        let assertion = session.jwt_bearer_assertion_sign(
             &key,
             claims,
             x5t.as_deref(),
@@ -680,22 +681,23 @@ pub(crate) fn request_client_credentials_token(
         // NOTE: the assertion authenticates the client, so the secret
         // stays unset: the Basic header it would produce conflicts with
         // the assertion.
-        let res = client.request_jwt_bearer_client_credentials(
-            Oauth20JwtBearerClientCredentialsRequestParams {
-                client_id: Some(account.client_id.as_str().into()),
-                scope: account.scopes.iter().map(Into::into).collect(),
-                client_assertion: assertion,
-            },
-        )?;
+        let params = Oauth20JwtBearerClientCredentialsRequestParams {
+            client_id: Some(account.client_id.as_str().into()),
+            scope: account.scopes.iter().map(Into::into).collect(),
+            client_assertion: assertion,
+        };
+
+        let res = app.oauth20_jwt_bearer_client_credentials_request(&mut session, params)?;
 
         Ok(res)
     } else {
-        let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
-        client.client_secret = client_secret;
+        session.client_secret = account.client_secret(&mut app)?;
 
-        let res = client.request_client_credentials(Oauth20ClientCredentialsRequestParams {
+        let params = Oauth20ClientCredentialsRequestParams {
             scope: account.scopes.iter().map(Into::into).collect(),
-        })?;
+        };
+
+        let res = app.oauth20_client_credentials_request(&mut session, params)?;
 
         Ok(res)
     }

@@ -7,14 +7,13 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_oauth::{client::Oauth20ClientStd, rfc7009::revoke::*};
+use io_oauth::{client::Oauth20Run, rfc7009::revoke::*};
 use pimalaya_cli::printer::Printer;
-use pimalaya_config::secret::Secret;
 use schemars::JsonSchema;
 use secrecy::ExposeSecret;
 use serde::Serialize;
 
-use crate::{account::Account, error};
+use crate::{account::Account, app::App, error};
 
 /// Revoke the stored token at the authorization server.
 ///
@@ -49,16 +48,16 @@ impl TokenRevokeCommand {
             ),
         };
 
-        let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
+        let net = account.net.clone();
+        let mut app = App::with_terminal(&net);
 
-        let mut client =
-            Oauth20ClientStd::connect(endpoint.clone(), &account.tls, account.client_id.clone())?;
-        client.client_secret = client_secret;
+        let mut session = account.oauth_session(endpoint.clone());
+        session.client_secret = account.client_secret(&mut app)?;
 
         let mut params = Oauth20TokenRevokeParams::new(&account.client_id, secret);
         params.token_type_hint = Some(hint);
 
-        match client.revoke_token(&endpoint, params)? {
+        match app.oauth20_token_revoke(&mut session, &endpoint, params)? {
             Ok(()) => printer.out(TokenRevokeOutput { revoked }),
             Err(res) => Err(error::oauth_error(
                 "Revoke token error",

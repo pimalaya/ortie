@@ -33,15 +33,15 @@ fn write_device_config(dir: &Path) -> (PathBuf, PathBuf) {
 /// stdout as one JSON object per line, and keeps going after each
 /// failure.
 ///
-/// The token endpoint points at a closed port, so `auth resume` fails
-/// without a server, and an unknown subcommand fails at parsing, coded
+/// The device authorization endpoint points at a closed port, so `auth get`
+/// fails without a server, and an unknown subcommand fails at parsing, coded
 /// `usage-invalid` and stripped of clap's `error: ` prefix.
 #[test]
 fn piped_json_session_prints_errors_on_stdout() {
     let dir = TempDir::new().unwrap();
     let (config, _) = write_device_config(dir.path());
 
-    let input = b"token show\ntoken frobnicate\nauth resume dc-test\ntoken show\nquit\n";
+    let input = b"token show\ntoken frobnicate\nauth get\ntoken show\nquit\n";
     let out = ortie_with_input(&config, &["--json", "repl"], input);
 
     assert!(out.status.success(), "{out:?}");

@@ -22,7 +22,7 @@ use std::{error::Error as StdError, fmt::Display};
 
 use anyhow::Error;
 use io_oauth::{
-    client::Oauth20ClientStdError,
+    client::error::Oauth20ClientError,
     rfc6749::{
         access_token_request::Oauth20AccessTokenRequestError, auth_response::Oauth20AuthErrorCode,
         client_credentials::Oauth20ClientCredentialsRequestError,
@@ -255,9 +255,9 @@ pub fn code(err: &Error) -> Option<ErrorCode> {
 /// The code io-oauth's typed client error `cause` names: an expired
 /// device code, or a bare 403 or 429 answered without an OAuth body.
 fn client_code(cause: &(dyn StdError + 'static)) -> Option<ErrorCode> {
-    use Oauth20ClientStdError as E;
+    use Oauth20ClientError as E;
 
-    let status = match cause.downcast_ref::<Oauth20ClientStdError>()? {
+    let status = match cause.downcast_ref::<Oauth20ClientError>()? {
         E::DeviceCodeExpired => return Some(ErrorCode::DeviceCodeExpired),
         E::AccessTokenRequest(Oauth20AccessTokenRequestError::Status(status))
         | E::AccessTokenRefresh(Oauth20AccessTokenRefreshError::Status(status))
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn a_bare_status_is_coded_with_its_messages_kept() {
         let status = Oauth20AccessTokenRefreshError::Status(429);
-        let err = Error::from(Oauth20ClientStdError::from(status)).context("Refresh token");
+        let err = Error::from(Oauth20ClientError::from(status)).context("Refresh token");
         let messages: Vec<_> = err.chain().map(ToString::to_string).collect();
 
         assert_eq!(code_of::<ErrorCode>(&err), None);
@@ -389,7 +389,7 @@ mod tests {
     #[test]
     fn another_status_is_left_uncoded() {
         let status = Oauth20TokenRevokeError::Status(503);
-        let err = Error::from(Oauth20ClientStdError::from(status));
+        let err = Error::from(Oauth20ClientError::from(status));
 
         assert_eq!(code(&err), None);
         assert_eq!(code_of::<ErrorCode>(&with_code(err, code)), None);

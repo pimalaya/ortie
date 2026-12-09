@@ -13,13 +13,16 @@ use std::{
 use anyhow::Result;
 use clap::Parser;
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
-use pimalaya_config::{command::CommandConfig, secret::Secret, toml::TomlConfig};
+use pimalaya_config::{
+    command::CommandConfig,
+    net::{RustlsCryptoConfig, TlsProviderConfig},
+    secret::Secret,
+    toml::TomlConfig,
+};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::config::{
-    AccountConfig, Config, GrantConfig, PkceConfig, RustlsCryptoConfig, TlsProviderConfig,
-};
+use crate::config::{AccountConfig, Config, GrantConfig, PkceConfig};
 
 /// What a raw secret prints as in the text output.
 const REDACTED: &str = "<redacted>";
@@ -144,9 +147,18 @@ impl AccountShow {
                 redirection: url(&endpoints.redirection),
             },
             tls: Some(AccountShowTls {
-                provider: config.tls.provider,
+                provider: config
+                    .tls
+                    .provider
+                    .as_ref()
+                    .map(AccountShowTlsProvider::from),
                 rustls: AccountShowRustls {
-                    crypto: config.tls.rustls.crypto,
+                    crypto: config
+                        .tls
+                        .rustls
+                        .crypto
+                        .as_ref()
+                        .map(AccountShowRustlsCrypto::from),
                 },
                 cert: config.tls.cert.as_deref().map(path),
                 client: config
@@ -257,7 +269,7 @@ pub struct AccountShowEndpoints {
 pub struct AccountShowTls {
     /// The TLS implementation.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<TlsProviderConfig>,
+    pub provider: Option<AccountShowTlsProvider>,
     /// The rustls-only options.
     pub rustls: AccountShowRustls,
     /// The PEM certificate trusted beside the platform store.
@@ -274,7 +286,45 @@ pub struct AccountShowTls {
 pub struct AccountShowRustls {
     /// The crypto provider, left out when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub crypto: Option<RustlsCryptoConfig>,
+    pub crypto: Option<AccountShowRustlsCrypto>,
+}
+
+/// The TLS implementation.
+#[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccountShowTlsProvider {
+    /// The pure-Rust rustls stack.
+    Rustls,
+    /// The platform's own TLS stack, through native-tls.
+    NativeTls,
+}
+
+impl From<&TlsProviderConfig> for AccountShowTlsProvider {
+    fn from(provider: &TlsProviderConfig) -> Self {
+        match provider {
+            TlsProviderConfig::Rustls => Self::Rustls,
+            TlsProviderConfig::NativeTls => Self::NativeTls,
+        }
+    }
+}
+
+/// The crypto provider rustls runs on.
+#[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccountShowRustlsCrypto {
+    /// aws-lc-rs.
+    Aws,
+    /// ring.
+    Ring,
+}
+
+impl From<&RustlsCryptoConfig> for AccountShowRustlsCrypto {
+    fn from(crypto: &RustlsCryptoConfig) -> Self {
+        match crypto {
+            RustlsCryptoConfig::Aws => Self::Aws,
+            RustlsCryptoConfig::Ring => Self::Ring,
+        }
+    }
 }
 
 /// A client certificate and its private key.
@@ -370,16 +420,16 @@ impl fmt::Display for AccountShowOutput {
         if let Some(tls) = &account.tls {
             if let Some(provider) = tls.provider {
                 let provider = match provider {
-                    TlsProviderConfig::Rustls => "rustls",
-                    TlsProviderConfig::NativeTls => "native-tls",
+                    AccountShowTlsProvider::Rustls => "rustls",
+                    AccountShowTlsProvider::NativeTls => "native-tls",
                 };
                 push("tls.provider", provider);
             }
 
             if let Some(crypto) = tls.rustls.crypto {
                 let crypto = match crypto {
-                    RustlsCryptoConfig::Aws => "aws",
-                    RustlsCryptoConfig::Ring => "ring",
+                    AccountShowRustlsCrypto::Aws => "aws",
+                    AccountShowRustlsCrypto::Ring => "ring",
                 };
                 push("tls.rustls.crypto", crypto);
             }
@@ -495,7 +545,7 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(toml.as_bytes()).unwrap();
 
-        let mut config = Config::from_paths(&[file.path().to_path_buf()]).unwrap();
+        let mut config = Config::load(&[file.path().to_path_buf()]).unwrap();
         config.take_named_account(name).unwrap().1
     }
 

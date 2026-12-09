@@ -14,26 +14,36 @@ pub mod show;
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::Write,
     net::TcpListener,
     path::PathBuf,
-    process::{Output, Stdio},
+    process::{Command, Output, Stdio},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
+use io_free::{net::connect::NetProfile, run::Run};
+use io_free_hosts::net::view::NetView;
 use log::debug;
 use pimalaya_cli::printer::Printer;
-use pimalaya_config::{command::CommandConfig, secret::Secret};
-use pimalaya_stream::tls::Tls;
+use pimalaya_config::{
+    command::CommandConfig,
+    net::{TlsConfig, profile_view},
+    secret::{Secret, SecretResolver},
+};
+use secrecy::SecretString;
 use url::{Host, Url};
 
-use io_oauth::rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams;
+use io_oauth::{
+    client::Oauth20Session, rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams,
+};
 
 use crate::{
     account::{check::AccountCheckCommand, list::AccountListCommand, show::AccountShowCommand},
+    app::{App, NET_READ_TIMEOUT},
     auth::get::is_loopback_redirect,
     cli::Session,
     config::{
@@ -90,8 +100,14 @@ pub struct Account {
     pub client_certificate: Option<PathBuf>,
     /// OAuth 2.0 grant flow run by the auth commands.
     pub grant: GrantConfig,
-    /// TLS provider used for the HTTPS connections.
-    pub tls: Tls,
+    /// The `tls` table, which `account check` reports.
+    pub tls: TlsConfig,
+    /// ALPN identifiers offered during the TLS handshake, io-http's
+    /// default `http/1.1` when empty.
+    pub alpn: Vec<String>,
+    /// The network settings the exchanges run with, projected from the
+    /// `tls` table, the proxy coming from the environment.
+    pub net: Arc<NetView>,
     /// OAuth 2.0 scopes requested for the access token.
     pub scopes: Vec<String>,
     /// The RFC 8707 resource indicators the token is meant for.
@@ -122,8 +138,9 @@ pub struct Account {
 }
 
 impl Account {
-    /// Flattens the configuration `cfg` of the account `name`.
-    pub fn new(name: String, cfg: AccountConfig) -> Self {
+    /// Flattens the configuration `cfg` of the account `name`, projecting
+    /// its `tls` table onto the network settings.
+    pub fn new(name: String, cfg: AccountConfig) -> Result<Self> {
         let AccountConfig {
             client_id,
             client_secret,
@@ -155,14 +172,18 @@ impl Account {
             write: StorageConfig { command: write_cmd },
         } = storage;
 
-        Self {
+        let net = Arc::new(net_view(&tls)?);
+
+        Ok(Self {
             name,
             client_id,
             client_secret,
             client_key,
             client_certificate,
             grant,
-            tls: tls.into_tls(alpn),
+            tls,
+            alpn,
+            net,
             scopes,
             resources,
             pkce,
@@ -176,7 +197,31 @@ impl Account {
             read_storage_command: read_cmd,
             write_storage_command: write_cmd,
             token: None,
+        })
+    }
+
+    /// The OAuth session of the client at `token_endpoint`, with no secret
+    /// yet, offering the account's ALPN identifiers, or io-http's default
+    /// `http/1.1` when it names none.
+    pub fn oauth_session(&self, token_endpoint: Url) -> Oauth20Session {
+        let mut session = Oauth20Session::new(token_endpoint, self.client_id.as_str());
+
+        if !self.alpn.is_empty() {
+            session.http.alpn = self.alpn.clone();
         }
+
+        session
+    }
+
+    /// Resolves the client secret on `app`, running its command when it
+    /// is one.
+    pub fn client_secret(&self, app: &mut App<'_>) -> Result<Option<SecretString>> {
+        let Some(secret) = &self.client_secret else {
+            return Ok(None);
+        };
+
+        let secret = app.run(|io| secret.resolve(io))?;
+        Ok(Some(secret))
     }
 
     /// Resolves the redirection URI, binding an ephemeral port for
@@ -217,9 +262,7 @@ impl Account {
     pub fn read_storage(&self) -> Result<Oauth20AccessTokenSuccessParams> {
         debug!("reading access token from storage");
 
-        let output = self
-            .read_storage_command
-            .to_command()
+        let output = process(&self.read_storage_command)
             .output()
             .context("Spawn command to read OAuth 2.0 access token")?;
 
@@ -260,9 +303,7 @@ impl Account {
 
         let json = String::try_from(&res)?.into_bytes();
 
-        let mut child = self
-            .write_storage_command
-            .to_command()
+        let mut child = process(&self.write_storage_command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -343,12 +384,33 @@ fn failure_reason(command: &CommandConfig, output: &Output) -> String {
 
     match stderr.trim() {
         "" => {
-            let command = command.to_command();
-            let program = command.get_program().to_string_lossy();
+            let argv = command.argv();
+            let program = argv.first().map(String::as_str).unwrap_or_default();
             format!("{program} failed with {}", output.status)
         }
         err => err.to_owned(),
     }
+}
+
+/// The process running the storage `command`, its program then its
+/// arguments.
+fn process(command: &CommandConfig) -> Command {
+    let mut argv = command.argv().into_iter();
+    let mut process = Command::new(argv.next().unwrap_or_default());
+    process.args(argv);
+    process
+}
+
+/// The network settings of the account's `tls` table: one profile, the
+/// proxy of the environment, and reads bounded by [`NET_READ_TIMEOUT`].
+fn net_view(tls: &TlsConfig) -> Result<NetView> {
+    let profile = profile_view(tls, None, &SecretResolver::new())?;
+
+    Ok(NetView {
+        profiles: BTreeMap::from([(NetProfile::default(), profile)]),
+        read_timeout: Some(NET_READ_TIMEOUT),
+        ..NetView::default()
+    })
 }
 
 /// Current Unix epoch seconds, stamped as the local token issuance time.

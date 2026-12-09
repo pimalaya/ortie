@@ -31,7 +31,7 @@ use std::{
 use anyhow::{Result, anyhow};
 use clap::Parser;
 use io_oauth::{
-    client::{Oauth20ClientStd, Oauth20ClientStdError, await_redirect_on},
+    client::{Oauth20Run, error::Oauth20ClientError, redirect::oauth20_redirect_await_on},
     rfc6749::{
         auth_response::{Oauth20AuthParams, Oauth20AuthParamsValidationError},
         issue_access_token::{Oauth20AccessTokenErrorCode, Oauth20AccessTokenResponse},
@@ -49,7 +49,6 @@ use pimalaya_cli::{
     },
     printer::CapturePrinter,
 };
-use pimalaya_config::secret::Secret;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -57,6 +56,7 @@ use url::{Position, Url};
 
 use crate::{
     account::{Account, DEFAULT_REDIRECTION, bind_loopback},
+    app::App,
     auth::{
         disclosure::AuthDisclosure,
         get::{
@@ -561,7 +561,7 @@ impl McpServer {
                 let state = state.clone();
 
                 let thread = thread::spawn(move || {
-                    let result = await_redirect_on(&listener, &redirect_uri, Some(&state))
+                    let result = oauth20_redirect_await_on(&listener, &redirect_uri, Some(&state))
                         .map(|uri| uri.to_string())
                         .map_err(|err| err.to_string());
                     let _ = events.send(McpEvent::Redirect { flow: id, result });
@@ -746,7 +746,7 @@ impl McpServer {
         };
 
         let poll = if Instant::now() >= deadline {
-            McpDevicePoll::Done(Err(Oauth20ClientStdError::DeviceCodeExpired.into()))
+            McpDevicePoll::Done(Err(Oauth20ClientError::DeviceCodeExpired.into()))
         } else {
             self.poll_device_once(&token_endpoint, &device)
         };
@@ -945,20 +945,18 @@ fn request_device_token(
     token_endpoint: &Url,
     device: &Oauth20DeviceAuthSuccessParams,
 ) -> Result<Oauth20AccessTokenResponse> {
-    let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
-    let mut client = Oauth20ClientStd::connect(
-        token_endpoint.clone(),
-        &account.tls,
-        account.client_id.clone(),
-    )?;
-    client.client_secret = client_secret;
+    let net = account.net.clone();
+    let mut app = App::with_terminal(&net);
 
-    let res = client.request_device_access_token(Oauth20DeviceAccessTokenRequestParams {
+    let mut session = account.oauth_session(token_endpoint.clone());
+    session.client_secret = account.client_secret(&mut app)?;
+
+    let params = Oauth20DeviceAccessTokenRequestParams {
         client_id: account.client_id.as_str().into(),
         device_code: device.device_code.clone(),
-    })?;
+    };
 
-    Ok(res)
+    Ok(app.oauth20_device_access_token_request(&mut session, params)?)
 }
 
 /// Serializes `data`, an output type of this module.

@@ -2,10 +2,10 @@
 //!
 //! The TOML configuration of the `ortie` CLI. Every type here is a pure
 //! DTO mirroring the nested shape (`storage.read.command`, ...), the
-//! sole behaviour being [`TlsConfig::into_tls`], which folds the
-//! selector and the ALPN list into the handle the connect helpers
-//! expect. The enums also serialize as the configuration spells them,
-//! which `account list` and `account show` print back.
+//! `tls` table being pimalaya-config's, and [`Config::load`] reads them
+//! through pimalaya-config's loader. The enums also serialize as the
+//! configuration spells them, which `account list` and `account show`
+//! print back.
 //!
 //! The flat runtime view commands consume is
 //! [`crate::account::Account`], which this one is flattened into once
@@ -19,8 +19,16 @@
 
 use std::{collections::HashMap, fmt, path::PathBuf};
 
-use pimalaya_config::{command::CommandConfig, secret::Secret, toml, toml::TomlConfig};
-use pimalaya_stream::tls::{Rustls, RustlsCrypto, Tls, TlsClient, TlsProvider, TlsServer};
+use anyhow::Result;
+use io_free::run::Run;
+use io_free_hosts::net::view::NetView;
+use pimalaya_config::{
+    command::CommandConfig,
+    net::TlsConfig,
+    secret::Secret,
+    shell,
+    toml::{self, LoadError, TomlConfig},
+};
 use schemars::JsonSchema;
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -28,12 +36,37 @@ use serde::{
 };
 use url::Url;
 
+use crate::app::App;
+
 /// Root of the TOML configuration file.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Accounts indexed by name, one per `[accounts.<name>]` block.
     pub accounts: HashMap<String, AccountConfig>,
+}
+
+impl Config {
+    /// Loads the configuration from `paths`, or from the default ones
+    /// when empty, on a catalogue opening no connection.
+    ///
+    /// A missing configuration fails with pimalaya-config's
+    /// `ConfigMissingError` itself, which the welcome looks for.
+    pub fn load(paths: &[PathBuf]) -> Result<Self> {
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+
+        let net = NetView::default();
+        let mut app = App::new(&net);
+
+        match app.run(|io| toml::load::<Self, _>(io, &paths)) {
+            Ok(config) => Ok(config),
+            Err(LoadError::Missing(missing)) => Err(missing.into()),
+            Err(err) => Err(err.into()),
+        }
+    }
 }
 
 impl TomlConfig for Config {
@@ -70,12 +103,12 @@ pub struct AccountConfig {
     pub client_secret: Option<Secret>,
     /// Private key (PKCS#8 or PKCS#1 PEM) signing the JWT assertion of
     /// `grant = "client-credentials-jwt"`, re-read at every mint.
-    #[serde(default, deserialize_with = "toml::opt_shell_expanded_path")]
+    #[serde(default, deserialize_with = "shell::expanded_opt")]
     pub client_key: Option<PathBuf>,
     /// Client certificate (PEM or DER) whose SHA-1 thumbprint rides as
     /// the assertion `x5t` header, recomputed at every mint.
     #[serde(default, alias = "client-certificate")]
-    #[serde(deserialize_with = "toml::opt_shell_expanded_path")]
+    #[serde(deserialize_with = "shell::expanded_opt")]
     pub client_cert: Option<PathBuf>,
     /// OAuth 2.0 grant flow run by the auth commands.
     #[serde(default)]
@@ -241,105 +274,29 @@ pub struct StorageConfig {
     pub command: CommandConfig,
 }
 
-/// The `tls` table, the TLS options every Pimalaya CLI shares.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct TlsConfig {
-    /// The TLS implementation, the build's first when omitted.
-    pub provider: Option<TlsProviderConfig>,
-    /// Rustls-only options.
-    #[serde(default)]
-    pub rustls: RustlsConfig,
-    /// A PEM certificate to trust beside the platform store.
-    #[serde(default, deserialize_with = "toml::opt_shell_expanded_path")]
-    pub cert: Option<PathBuf>,
-    /// A client certificate, presented when the server asks for one.
-    pub client: Option<TlsClientConfig>,
-}
-
-/// A client certificate and its private key, both PEM.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct TlsClientConfig {
-    /// The certificate, optionally followed by its intermediates.
-    #[serde(deserialize_with = "toml::shell_expanded_path")]
-    pub cert: PathBuf,
-    /// The private key, PKCS#8 under native-tls.
-    #[serde(deserialize_with = "toml::shell_expanded_path")]
-    pub key: PathBuf,
-}
-
-/// The TLS implementation.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TlsProviderConfig {
-    /// The pure-Rust rustls stack.
-    Rustls,
-    /// The platform's own TLS stack, through native-tls.
-    NativeTls,
-}
-
-/// Rustls-only options.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct RustlsConfig {
-    /// The crypto provider rustls runs on, the build's first when omitted.
-    pub crypto: Option<RustlsCryptoConfig>,
-}
-
-/// The crypto provider rustls runs on.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RustlsCryptoConfig {
-    /// aws-lc-rs.
-    Aws,
-    /// ring.
-    Ring,
-}
-
-impl TlsConfig {
-    /// Builds the runtime [`Tls`] handle the connect helpers expect,
-    /// folding in the account's ALPN list.
-    ///
-    /// That list is the only way ALPN is set, so no call site can
-    /// negotiate one by accident; an empty one skips the extension.
-    pub fn into_tls(self, alpn: Vec<String>) -> Tls {
-        Tls {
-            provider: self.provider.map(|provider| match provider {
-                TlsProviderConfig::Rustls => TlsProvider::Rustls,
-                TlsProviderConfig::NativeTls => TlsProvider::NativeTls,
-            }),
-            rustls: Rustls {
-                crypto: self.rustls.crypto.map(|crypto| match crypto {
-                    RustlsCryptoConfig::Aws => RustlsCrypto::Aws,
-                    RustlsCryptoConfig::Ring => RustlsCrypto::Ring,
-                }),
-                alpn,
-            },
-            server: self.cert.map(|cert| TlsServer { cert }),
-            client: self
-                .client
-                .map(|TlsClientConfig { cert, key }| TlsClient { cert, key }),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 
     use anyhow::Result;
-    use pimalaya_config::command::CommandConfig;
-    use pimalaya_config::toml::TomlConfig;
-    use pimalaya_stream::tls::{RustlsCrypto, TlsProvider};
+    use io_free::net::connect::NetProfile;
+    use io_free_hosts::{
+        net::{proxy::NetProxy, view::NetProfileView},
+        tls::{RustlsCrypto, TlsProvider},
+    };
+    use pimalaya_config::{command::CommandConfig, toml::TomlConfig};
+    use url::Url;
 
-    use crate::config::{AccountConfig, Config, GrantConfig};
+    use crate::{
+        account::Account,
+        config::{AccountConfig, Config, GrantConfig},
+    };
 
     fn try_parse(toml: &str) -> Result<Config> {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(toml.as_bytes()).unwrap();
 
-        Config::from_paths(&[file.path().to_path_buf()])
+        Config::load(&[file.path().to_path_buf()])
     }
 
     fn parse(toml: &str) -> AccountConfig {
@@ -431,9 +388,19 @@ storage.write.command = ["tee", "token.json"]
         assert!(!account("auto-refresh = false").auto_refresh);
     }
 
+    /// The runtime account of `toml`, its network settings projected.
+    fn runtime(toml: &str) -> Account {
+        Account::new(String::from("test"), parse(toml)).unwrap()
+    }
+
+    /// The settings of the account's one net profile.
+    fn profile(account: &Account) -> &NetProfileView {
+        &account.net.profiles[&NetProfile::default()]
+    }
+
     #[test]
-    fn tls_and_alpn_fold_into_one_handle() {
-        let account = parse(
+    fn tls_reaches_the_net_profile_and_alpn_the_session() {
+        let account = runtime(
             r#"
 [accounts.test]
 client-id = "app-id"
@@ -446,19 +413,21 @@ storage.write.command = ["tee", "token.json"]
 "#,
         );
 
-        let tls = account.tls.into_tls(account.alpn);
+        let tls = &profile(&account).tls;
 
         assert!(matches!(tls.provider, Some(TlsProvider::Rustls)));
         assert!(matches!(tls.rustls.crypto, Some(RustlsCrypto::Aws)));
-        assert_eq!(tls.rustls.alpn, ["http/1.1"]);
 
-        let server = tls.server.map(|server| server.cert);
+        let server = tls.server.as_ref().map(|server| server.cert.clone());
         assert_eq!(server, Some(PathBuf::from("/etc/ortie/ca.pem")));
+
+        let endpoint = Url::parse("https://login.example.com/token").unwrap();
+        assert_eq!(account.oauth_session(endpoint).http.alpn, ["http/1.1"]);
     }
 
     #[test]
-    fn an_account_naming_neither_offers_no_alpn() {
-        let account = parse(
+    fn an_account_naming_neither_offers_http_1_1_through_the_system_proxy() {
+        let account = runtime(
             r#"
 [accounts.test]
 client-id = "app-id"
@@ -467,12 +436,15 @@ storage.write.command = ["tee", "token.json"]
 "#,
         );
 
-        let tls = account.tls.into_tls(account.alpn);
+        let profile = profile(&account);
 
-        assert!(tls.provider.is_none());
-        assert!(tls.rustls.crypto.is_none());
-        assert!(tls.server.is_none());
-        assert!(tls.rustls.alpn.is_empty());
+        assert!(profile.tls.provider.is_none());
+        assert!(profile.tls.rustls.crypto.is_none());
+        assert!(profile.tls.server.is_none());
+        assert!(matches!(profile.proxy, NetProxy::System));
+
+        let endpoint = Url::parse("https://login.example.com/token").unwrap();
+        assert_eq!(account.oauth_session(endpoint).http.alpn, ["http/1.1"]);
     }
 
     /// The `tls` string Ortie read until 3.0.0 is refused by serde as any
@@ -495,13 +467,12 @@ storage.write.command = ["tee", "token.json"]
     }
 
     #[test]
-    fn a_tls_client_certificate_reaches_the_handle_with_its_key() {
+    fn a_tls_client_certificate_reaches_the_net_profile_with_its_key() {
         let extra = "tls.client.cert = \"/etc/ortie/me.pem\"\n\
                      tls.client.key = \"/etc/ortie/me.key.pem\"";
-        let mut config = try_parse(&account_with("", extra)).unwrap();
-        let account = config.take_named_account("test").unwrap().1;
+        let account = runtime(&account_with("", extra));
 
-        let client = account.tls.into_tls(account.alpn).client.unwrap();
+        let client = profile(&account).tls.client.clone().unwrap();
         assert_eq!(client.cert, PathBuf::from("/etc/ortie/me.pem"));
         assert_eq!(client.key, PathBuf::from("/etc/ortie/me.key.pem"));
 

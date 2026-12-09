@@ -3,7 +3,8 @@
 //! `token refresh` and the refresh `token show` makes on its own, against
 //! a mock token endpoint refusing the refresh token as `invalid_grant`,
 //! as a server rotating refresh tokens does once another process of the
-//! same account refreshed first, and against no endpoint at all.
+//! same account refreshed first, against no endpoint at all, and against
+//! an `https` one reading the ALPN protocols the connection offers.
 
 mod common;
 
@@ -12,7 +13,9 @@ use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
+    sync::mpsc,
     thread,
+    time::Duration,
 };
 
 use tempfile::TempDir;
@@ -106,4 +109,64 @@ fn an_unreachable_refresh_is_named_a_refresh() {
 
     let failure = json_failure(&ortie(&config, &["--json", "token", "show"]));
     assert_eq!(failure["error"], "Refresh access token error", "{failure}");
+}
+
+/// Starts an `https` token endpoint that reads the TLS ClientHello of the
+/// first connection, hands it over, then closes.
+fn start_client_hello_catcher() -> (SocketAddr, mpsc::Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+
+        let mut head = [0u8; 5];
+        stream.read_exact(&mut head).unwrap();
+
+        let len = u16::from_be_bytes([head[3], head[4]]) as usize;
+        let mut hello = vec![0u8; len];
+        stream.read_exact(&mut hello).unwrap();
+
+        let _ = sender.send(hello);
+    });
+
+    (addr, receiver)
+}
+
+/// Whether `hello` holds the ALPN protocol name `name`, written behind
+/// its one-byte length.
+fn offers(hello: &[u8], name: &str) -> bool {
+    let mut needle = vec![name.len() as u8];
+    needle.extend_from_slice(name.as_bytes());
+    hello.windows(needle.len()).any(|window| window == needle)
+}
+
+/// An account naming no `alpn` offers io-http's `http/1.1`, which lets the
+/// environment's `https_proxy` apply; one naming its own offers that list
+/// alone.
+#[test]
+fn an_account_without_alpn_offers_http_1_1() {
+    for (alpn, offered, not_offered) in [
+        ("", "http/1.1", "h2"),
+        ("alpn = [\"h2\"]", "h2", "http/1.1"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let (addr, hello) = start_client_hello_catcher();
+        let lines =
+            format!("client-id = \"c\"\nendpoints.token = \"https://{addr}/token\"\n{alpn}");
+        let (config, _) = write_config(dir.path(), "a", &lines, STALE);
+
+        let _ = ortie(&config, &["token", "refresh"]);
+
+        let hello = hello.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(offers(&hello, offered), "{alpn}: {offered} not offered");
+        assert!(
+            !offers(&hello, not_offered),
+            "{alpn}: {not_offered} offered"
+        );
+    }
 }

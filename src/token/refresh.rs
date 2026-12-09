@@ -3,16 +3,15 @@
 //! The `token refresh` subcommand, making the stored access token fresh
 //! again, and the per-grant decision of how that is done.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Error, Result};
 use clap::Parser;
+use io_http::coroutine::HttpSendError;
 use log::info;
 use pimalaya_cli::printer::Printer;
 use secrecy::{ExposeSecret, SecretBox};
 
-use pimalaya_config::secret::Secret;
-
 use io_oauth::{
-    client::Oauth20ClientStd,
+    client::{Oauth20Run, error::Oauth20ClientError},
     rfc6749::{
         issue_access_token::{Oauth20AccessTokenErrorCode, Oauth20AccessTokenSuccessParams},
         refresh_access_token::Oauth20AccessTokenRefreshParams,
@@ -21,6 +20,7 @@ use io_oauth::{
 
 use crate::{
     account::Account,
+    app::App,
     auth::get::{client_credentials_error, request_client_credentials_token},
     config::GrantConfig,
     error::{self, ErrorCode},
@@ -121,20 +121,28 @@ impl TokenRefreshCommand {
 
         info!("refreshing access token at {token_endpoint}");
 
-        let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
+        let net = account.net.clone();
+        let mut app = App::with_terminal(&net);
+
+        let mut session = account.oauth_session(token_endpoint);
+        session.client_secret = account.client_secret(&mut app)?;
+
         let sent = refresh_token.clone();
 
-        let mut client =
-            Oauth20ClientStd::connect(token_endpoint, &account.tls, account.client_id.clone())
-                .context("Refresh access token error")?;
-        client.client_secret = client_secret;
-
-        let res = client.refresh_access_token(Oauth20AccessTokenRefreshParams {
+        let params = Oauth20AccessTokenRefreshParams {
             client_id: account.client_id.clone(),
             client_secret: None,
             refresh_token,
             scopes: account.scopes.iter().map(Into::into).collect(),
-        })?;
+        };
+
+        let res = match app.oauth20_access_token_refresh(&mut session, params) {
+            Ok(res) => res,
+            Err(err) if is_connect_error(&err) => {
+                return Err(Error::from(err).context("Refresh access token error"));
+            }
+            Err(err) => return Err(err.into()),
+        };
 
         match res {
             Ok(mut res) => {
@@ -171,6 +179,12 @@ impl TokenRefreshCommand {
             )),
         }
     }
+}
+
+/// Whether `err` is a connection that could not be opened, which the
+/// refresh names as its own failure.
+fn is_connect_error(err: &Oauth20ClientError) -> bool {
+    matches!(err.http_send_error(), Some(HttpSendError::Connect(_)))
 }
 
 /// The token another process stored since `sent` was read, when the

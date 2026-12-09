@@ -6,25 +6,29 @@
 //! the TLS configured. Each row prints as an event once checked, then
 //! the report lists them all.
 
-use std::{
-    fmt,
-    io::{Read, Write},
-};
+use std::fmt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
-use io_oauth::{
-    client::Oauth20ClientStd, rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams,
+use io_free::{
+    io::Io,
+    net::{
+        NetError, NetIo,
+        connect::{NetEndpoint, NetProfile},
+    },
+    run::Run,
 };
+use io_oauth::rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams;
 use log::debug;
 use pimalaya_cli::{error::PartialOutcome, fields::Fields, printer::Printer, sanitize};
-use pimalaya_stream::tls::{RustlsCrypto, Tls, TlsProvider};
+use pimalaya_config::net::{RustlsCryptoConfig, TlsConfig, TlsProviderConfig};
 use schemars::JsonSchema;
 use serde::Serialize;
 use url::{Position, Url};
 
 use crate::{
     account::{Account, TOKEN_MISSING},
+    app::App,
     config::GrantConfig,
     error::{self, ErrorCode},
     token::{
@@ -195,23 +199,16 @@ fn endpoints(account: &Account) -> Vec<(&'static str, Option<&Url>, bool)> {
 /// Sends `url` one `HEAD` request, over a connection opened as the grants
 /// open theirs, and reads the status line of the answer.
 fn reach(account: &Account, url: &Url) -> Result<()> {
-    let client = Oauth20ClientStd::connect(url.clone(), &account.tls, account.client_id.clone())?;
-    let mut stream = client.stream;
+    let alpn = account.oauth_session(url.clone()).http.alpn;
+    let endpoint = endpoint(url, &alpn)?;
 
     let target = &url[Position::BeforePath..Position::AfterQuery];
     let host = &url[Position::BeforeHost..Position::AfterPort];
     let request = format!("HEAD {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes())?;
 
-    let mut answer = Vec::new();
-    let mut buf = [0; 256];
-
-    while !answer.windows(2).any(|w| w == b"\r\n") && answer.len() < STATUS_LINE_MAX {
-        match stream.read(&mut buf)? {
-            0 => break,
-            n => answer.extend_from_slice(&buf[..n]),
-        }
-    }
+    let net = account.net.clone();
+    let mut app = App::with_terminal(&net);
+    let answer = app.run(|io| status_line(io, endpoint, request))?;
 
     let answer = String::from_utf8_lossy(&answer);
     let mut words = answer.lines().next().unwrap_or_default().split(' ');
@@ -229,23 +226,72 @@ fn reach(account: &Account, url: &Url) -> Result<()> {
     }
 }
 
+/// Where the probe of `url` connects: TCP for `http`, TLS offering `alpn`
+/// for `https`.
+fn endpoint(url: &Url, alpn: &[String]) -> Result<NetEndpoint> {
+    let Some(host) = url.host_str() else {
+        bail!("OAuth 2.0 URL `{url}` has no host");
+    };
+
+    let Some(port) = url.port_or_known_default() else {
+        bail!("OAuth 2.0 URL `{url}` has no port");
+    };
+
+    let host = host.to_owned();
+
+    match url.scheme() {
+        "https" => Ok(NetEndpoint::Tls {
+            host,
+            port,
+            alpn: alpn.to_vec(),
+        }),
+        "http" => Ok(NetEndpoint::Tcp { host, port }),
+        scheme => bail!(
+            "OAuth 2.0 URL `{url}` has unsupported scheme `{scheme}` (expected `http` or `https`)"
+        ),
+    }
+}
+
+/// Sends `request` to `endpoint`, then reads the answer up to the end of
+/// its first line, [`STATUS_LINE_MAX`] bytes at most, or its end.
+async fn status_line<V: NetIo>(
+    io: Io<V>,
+    endpoint: NetEndpoint,
+    request: String,
+) -> Result<Vec<u8>, NetError> {
+    let handle = io.connect(endpoint, NetProfile::default()).await?;
+    io.write(handle, &[request.as_bytes()]).await?;
+
+    let answer = io
+        .read_until(handle, |view| {
+            let data = view.data();
+            let line = data.windows(2).any(|w| w == b"\r\n");
+            let full = line || data.len() >= STATUS_LINE_MAX || view.eof();
+            full.then(|| data.to_vec())
+        })
+        .await;
+
+    let _ = io.close(handle).await;
+    answer
+}
+
 /// The TLS of the endpoints as configured, `null` where the build's
 /// default answers.
-fn tls_check(tls: &Tls) -> AccountCheckTls {
+fn tls_check(tls: &TlsConfig) -> AccountCheckTls {
     let provider = tls.provider.as_ref().map(|provider| match provider {
-        TlsProvider::Rustls => "rustls",
-        TlsProvider::NativeTls => "native-tls",
+        TlsProviderConfig::Rustls => "rustls",
+        TlsProviderConfig::NativeTls => "native-tls",
     });
 
     let crypto = tls.rustls.crypto.as_ref().map(|crypto| match crypto {
-        RustlsCrypto::Aws => "aws",
-        RustlsCrypto::Ring => "ring",
+        RustlsCryptoConfig::Aws => "aws",
+        RustlsCryptoConfig::Ring => "ring",
     });
 
     AccountCheckTls {
         provider: provider.map(String::from),
         crypto: crypto.map(String::from),
-        cert: tls.server.as_ref().map(|s| s.cert.display().to_string()),
+        cert: tls.cert.as_ref().map(|cert| cert.display().to_string()),
         client_cert: tls.client.as_ref().map(|c| c.cert.display().to_string()),
     }
 }
