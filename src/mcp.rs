@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::{Error, Result, anyhow};
 use clap::Parser;
 use io_oauth::{
     client::{Oauth20Run, error::Oauth20ClientError, redirect::oauth20_redirect_await_on},
@@ -51,7 +51,7 @@ use pimalaya_cli::{
 };
 use schemars::JsonSchema;
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value, json, to_value};
 use url::{Position, Url};
 
 use crate::{
@@ -337,6 +337,48 @@ impl McpListener {
     }
 }
 
+/// Whether a pending device flow polls now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DevicePollDue {
+    /// Its next poll is still ahead.
+    Wait,
+    /// Its next poll is due, its code still alive.
+    Poll,
+    /// Its code outlived its lifetime: the flow fails coded
+    /// `device-code-expired`, sending nothing.
+    Expired,
+}
+
+/// Whether a device flow polling next at `next_poll`, its code living
+/// until `deadline`, polls at `now`.
+fn device_poll_due(now: Instant, next_poll: Instant, deadline: Instant) -> DevicePollDue {
+    if now < next_poll {
+        DevicePollDue::Wait
+    } else if now >= deadline {
+        DevicePollDue::Expired
+    } else {
+        DevicePollDue::Poll
+    }
+}
+
+/// The interval of a device flow polling every `interval` once it
+/// polled at `now`, raised by 5 seconds after a `slow_down` (RFC 8628
+/// section 3.5), and when it polls next: one interval later, never past
+/// the `deadline` of its code.
+fn next_poll(
+    now: Instant,
+    interval: Duration,
+    deadline: Instant,
+    slow_down: bool,
+) -> (Duration, Instant) {
+    let interval = match slow_down {
+        true => interval.saturating_add(Duration::from_secs(5)),
+        false => interval,
+    };
+
+    (interval, deadline.min(now + interval))
+}
+
 /// The outcome of one device poll.
 enum McpDevicePoll {
     Pending,
@@ -497,17 +539,17 @@ impl McpServer {
             };
 
             let now = Instant::now();
-            let interval = device.poll_interval();
             let deadline = now + device.lifetime();
+            let (interval, next_poll) = next_poll(now, device.poll_interval(), deadline, false);
             self.flow = McpFlow::Device {
                 token_endpoint,
-                next_poll: deadline.min(now + interval),
+                next_poll,
                 interval,
                 deadline,
                 device,
             };
 
-            return to_value(output);
+            return output_value(output);
         }
 
         if self.account.grant.is_client_credentials() {
@@ -523,7 +565,7 @@ impl McpServer {
                 ..McpAuthGetOutput::default()
             };
 
-            return to_value(output);
+            return output_value(output);
         }
 
         self.auth_get_code(disclosure)
@@ -589,7 +631,7 @@ impl McpServer {
             ..McpAuthGetOutput::default()
         };
 
-        to_value(output)
+        output_value(output)
     }
 
     /// Reports the flow `auth_get` started.
@@ -609,7 +651,7 @@ impl McpServer {
             },
         };
 
-        to_value(output).unwrap_or(Value::Null)
+        output_value(output).unwrap_or(Value::Null)
     }
 
     /// Completes the pending code flow from a redirected URI the
@@ -732,23 +774,32 @@ impl McpServer {
 
     /// Polls the token endpoint once for the pending device flow.
     fn poll_device(&mut self) {
-        let (token_endpoint, device, deadline) = match &self.flow {
-            McpFlow::Device {
-                token_endpoint,
-                device,
-                deadline,
-                next_poll,
-                ..
-            } if Instant::now() >= *next_poll => {
-                (token_endpoint.clone(), device.clone(), *deadline)
-            }
-            _ => return,
+        let McpFlow::Device {
+            token_endpoint,
+            device,
+            deadline,
+            next_poll: next,
+            ..
+        } = &self.flow
+        else {
+            return;
         };
 
-        let poll = if Instant::now() >= deadline {
-            McpDevicePoll::Done(Err(Oauth20ClientError::DeviceCodeExpired.into()))
-        } else {
-            self.poll_device_once(&token_endpoint, &device)
+        let due = device_poll_due(Instant::now(), *next, *deadline);
+        if due == DevicePollDue::Wait {
+            return;
+        }
+
+        let (token_endpoint, device, deadline) =
+            (token_endpoint.clone(), device.clone(), *deadline);
+
+        let poll = match due {
+            DevicePollDue::Expired => {
+                McpDevicePoll::Done(Err(Oauth20ClientError::DeviceCodeExpired.into()))
+            }
+            DevicePollDue::Wait | DevicePollDue::Poll => {
+                self.poll_device_once(&token_endpoint, &device)
+            }
         };
 
         let slow_down = matches!(poll, McpDevicePoll::SlowDown);
@@ -756,17 +807,12 @@ impl McpServer {
         match poll {
             McpDevicePoll::Pending | McpDevicePoll::SlowDown => {
                 if let McpFlow::Device {
-                    next_poll,
+                    next_poll: next,
                     interval,
                     ..
                 } = &mut self.flow
                 {
-                    // NOTE: RFC 8628 section 3.5 adds 5 seconds to the
-                    // interval at every slow_down.
-                    if slow_down {
-                        *interval = interval.saturating_add(Duration::from_secs(5));
-                    }
-                    *next_poll = deadline.min(Instant::now() + *interval);
+                    (*interval, *next) = next_poll(Instant::now(), *interval, deadline, slow_down);
                 }
             }
             McpDevicePoll::Done(Ok(receipt)) => self.flow = McpFlow::Issued(receipt),
@@ -786,9 +832,9 @@ impl McpServer {
         };
 
         match res {
-            Ok(res) => {
-                McpDevicePoll::Done(report_token_issued(&mut self.account, &res).and_then(to_value))
-            }
+            Ok(res) => McpDevicePoll::Done(
+                report_token_issued(&mut self.account, &res).and_then(output_value),
+            ),
             Err(res) if res.error == Oauth20AccessTokenErrorCode::AuthorizationPending => {
                 McpDevicePoll::Pending
             }
@@ -959,8 +1005,8 @@ fn request_device_token(
 }
 
 /// Serializes `data`, an output type of this module.
-fn to_value(data: impl Serialize) -> Result<Value> {
-    Ok(serde_json::to_value(data)?)
+fn output_value(data: impl Serialize) -> Result<Value> {
+    Ok(to_value(data)?)
 }
 
 /// The tool result of `outcome`, a failure carrying the `ortie-error`
@@ -973,6 +1019,78 @@ fn tool_result(outcome: Result<Value>) -> ToolResult {
 }
 
 /// The `ortie-error` object of `err`, with its code.
-fn failure_object(err: anyhow::Error) -> Value {
+fn failure_object(err: Error) -> Value {
     error_object::<ErrorCode>(with_code(err, error::code))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use io_oauth::client::error::Oauth20ClientError;
+
+    use crate::{
+        error::{self, ErrorCode},
+        mcp::{DevicePollDue, device_poll_due, next_poll},
+    };
+
+    /// A device flow polls one interval after its last poll, and the
+    /// interval grows by 5 seconds at each `slow_down`.
+    #[test]
+    fn a_device_flow_polls_an_interval_later_slowed_down_by_five_seconds() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(3600);
+        let second = Duration::from_secs(1);
+
+        assert_eq!(
+            next_poll(now, second, deadline, false),
+            (second, now + second)
+        );
+
+        let slowed = Duration::from_secs(6);
+        assert_eq!(
+            next_poll(now, second, deadline, true),
+            (slowed, now + slowed)
+        );
+    }
+
+    /// The next poll never lands past the deadline of the code, so an
+    /// expired code is told at its deadline rather than an interval later.
+    #[test]
+    fn a_device_flow_polls_no_later_than_its_deadline() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(2);
+        let interval = Duration::from_secs(5);
+
+        assert_eq!(
+            next_poll(now, interval, deadline, false),
+            (interval, deadline)
+        );
+
+        let slowed = Duration::from_secs(10);
+        assert_eq!(next_poll(now, interval, deadline, true), (slowed, deadline));
+    }
+
+    /// A flow waits for its next poll, polls once it is due, and fails at
+    /// its deadline without polling, coded `device-code-expired`.
+    #[test]
+    fn a_device_flow_past_its_deadline_expires_without_polling() {
+        let now = Instant::now();
+        let next = now + Duration::from_secs(1);
+        let deadline = now + Duration::from_secs(2);
+
+        assert_eq!(device_poll_due(now, next, deadline), DevicePollDue::Wait);
+        assert_eq!(device_poll_due(next, next, deadline), DevicePollDue::Poll);
+        assert_eq!(
+            device_poll_due(deadline, deadline, deadline),
+            DevicePollDue::Expired
+        );
+        assert_eq!(
+            device_poll_due(deadline, next, deadline),
+            DevicePollDue::Expired
+        );
+
+        let err = Oauth20ClientError::DeviceCodeExpired.into();
+        assert_eq!(error::code(&err), Some(ErrorCode::DeviceCodeExpired));
+    }
 }

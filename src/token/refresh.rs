@@ -157,7 +157,7 @@ impl TokenRefreshCommand {
                 )
             }
             Err(res) if res.error == Oauth20AccessTokenErrorCode::InvalidGrant => {
-                if let Some(stored) = rotated_elsewhere(account, &sent) {
+                if let Some(stored) = stored_elsewhere(account, &sent) {
                     return Ok(stored);
                 }
 
@@ -192,14 +192,14 @@ fn is_connect_error(err: &Oauth20ClientError) -> bool {
 /// A server refusing `sent` as `invalid_grant` may have rotated it for a
 /// concurrent refresh of the same account, whose result is then taken,
 /// and kept for the session, rather than reported as a lost grant.
-fn rotated_elsewhere(
+fn stored_elsewhere(
     account: &mut Account,
     sent: &SecretBox<str>,
 ) -> Option<Oauth20AccessTokenSuccessParams> {
     let stored = account.read_storage().ok()?;
     let stored_refresh = stored.refresh_token.as_ref().map(|t| t.expose_secret());
 
-    if stored_refresh == Some(sent.expose_secret()) {
+    if !rotated_elsewhere(sent.expose_secret(), stored_refresh) {
         return None;
     }
 
@@ -208,9 +208,19 @@ fn rotated_elsewhere(
     Some(stored)
 }
 
+/// Whether the store, holding the refresh token `stored`, was written by
+/// another process since `sent` was read from it: its refresh token is
+/// another than the one the server refused, or it holds none.
+fn rotated_elsewhere(sent: &str, stored: Option<&str>) -> bool {
+    stored != Some(sent)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::{
+        config::GrantConfig,
+        token::refresh::{RefreshAction, refresh_action, rotated_elsewhere},
+    };
 
     #[test]
     fn client_credentials_kinds_reacquire_even_with_a_stored_refresh_token() {
@@ -242,5 +252,14 @@ mod tests {
             refresh_action(GrantConfig::AuthorizationCode, false),
             RefreshAction::Keep
         );
+    }
+
+    /// A refused refresh token still in the store is a refusal; another
+    /// one, or none, means another process refreshed first.
+    #[test]
+    fn a_store_holding_another_refresh_token_was_rotated_elsewhere() {
+        assert!(!rotated_elsewhere("rt-stale", Some("rt-stale")));
+        assert!(rotated_elsewhere("rt-stale", Some("rt-rotated")));
+        assert!(rotated_elsewhere("rt-stale", None));
     }
 }

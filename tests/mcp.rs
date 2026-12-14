@@ -6,13 +6,12 @@
 //! the redirect the server listens for. Every response is kept, so each
 //! test can assert that no secret ever reached stdout.
 
-mod common;
-
 use std::{
+    fs,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -21,11 +20,38 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
+use serde_json::{Value, from_str, json};
 use tempfile::TempDir;
-use url::Url;
+use url::{Url, form_urlencoded};
 
-use crate::common::*;
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, its stdin closed.
+fn ortie(config: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap()
+}
 
 const TOKEN: &str = r#"{"access_token":"at-test","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-test"}"#;
 
@@ -170,7 +196,7 @@ impl Server {
         self.stdout.read_line(&mut line).unwrap();
         self.printed.push_str(&line);
 
-        serde_json::from_str(&line).unwrap_or_else(|err| panic!("{err}: {line}"))
+        from_str(&line).unwrap_or_else(|err| panic!("{err}: {line}"))
     }
 
     /// Calls a tool and returns its result.
@@ -214,7 +240,7 @@ impl Server {
 fn failure(result: &Value) -> Value {
     assert_eq!(result["isError"], true, "{result}");
     let text = result["content"][0]["text"].as_str().unwrap();
-    serde_json::from_str(text).unwrap_or_else(|err| panic!("{err}: {text}"))
+    from_str(text).unwrap_or_else(|err| panic!("{err}: {text}"))
 }
 
 /// The query parameter `key` of `uri`.
@@ -249,7 +275,7 @@ fn redirect(redirect_uri: &str, code: &str, state: &str) -> String {
 
 /// The value of `key` in a form body.
 fn form(body: &str, key: &str) -> Option<String> {
-    url::form_urlencoded::parse(body.as_bytes())
+    form_urlencoded::parse(body.as_bytes())
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.into_owned())
 }
@@ -382,7 +408,7 @@ fn a_code_flow_is_captured_exchanged_and_stored() {
     assert_eq!(form(&bodies[0], "redirect_uri"), Some(redirect_uri));
     let verifier = form(&bodies[0], "code_verifier").expect("a PKCE verifier");
 
-    assert!(std::fs::read_to_string(token).unwrap().contains("at-test"));
+    assert!(fs::read_to_string(token).unwrap().contains("at-test"));
 
     for secret in ["at-test", "rt-test", verifier.as_str()] {
         assert!(!printed.contains(secret), "{secret} printed: {printed}");
@@ -479,54 +505,6 @@ fn a_device_flow_is_polled_to_the_token() {
     for secret in ["dc-test", "at-test", "rt-test"] {
         assert!(!printed.contains(secret), "{secret} printed: {printed}");
     }
-}
-
-/// A lifetime no clock can add and an interval of zero: the flow still
-/// polls once a second, to the token.
-#[cfg(target_pointer_width = "64")]
-#[test]
-fn a_device_flow_bounds_the_lifetime_and_the_interval_of_the_server() {
-    let dir = TempDir::new().unwrap();
-    let timing = r#""expires_in":18446744073709551615,"interval":0"#;
-    let (addr, bodies) = start_mock_with(1, timing);
-    let (config, _) = write_mcp_config(dir.path(), addr, r#"grant = "device""#);
-
-    let mut server = Server::start(&config, &["--allow-write"]);
-    let start = Instant::now();
-
-    let get = server.call("auth_get", json!({}))["structuredContent"].clone();
-    assert_eq!(get["kind"], "device", "{get}");
-
-    let status = server.settle();
-    assert_eq!(status["status"], "issued", "{status}");
-    assert!(
-        start.elapsed() >= Duration::from_secs(2),
-        "{:?}",
-        start.elapsed()
-    );
-
-    server.finish();
-    assert_eq!(bodies.lock().unwrap().len(), 2);
-}
-
-/// A device code left unapproved past its lifetime fails the flow, the
-/// failure object `auth_status` answers coded `device-code-expired`.
-#[test]
-fn a_device_flow_past_its_deadline_is_coded_device_code_expired() {
-    let dir = TempDir::new().unwrap();
-    let (addr, _) = start_mock_with(usize::MAX, r#""expires_in":1,"interval":1"#);
-    let (config, _) = write_mcp_config(dir.path(), addr, r#"grant = "device""#);
-
-    let mut server = Server::start(&config, &["--allow-write"]);
-
-    let get = server.call("auth_get", json!({}))["structuredContent"].clone();
-    assert_eq!(get["kind"], "device", "{get}");
-
-    let status = server.settle();
-    assert_eq!(status["status"], "failed", "{status}");
-    assert_eq!(status["error"]["code"], "device-code-expired", "{status}");
-
-    server.finish();
 }
 
 #[test]
@@ -725,9 +703,9 @@ fn token_inspect_never_reports_a_failing_read_command_stdout() {
     let dir = TempDir::new().unwrap();
     let (addr, _) = start_mock(0);
     let (config, token) = write_mcp_config(dir.path(), addr, "");
-    std::fs::write(&token, TOKEN).unwrap();
+    fs::write(&token, TOKEN).unwrap();
 
-    let toml = std::fs::read_to_string(&config).unwrap();
+    let toml = fs::read_to_string(&config).unwrap();
     let read = format!("storage.read.command = \"cat {}; exit 1\"", token.display());
     let toml = toml
         .lines()
@@ -737,7 +715,7 @@ fn token_inspect_never_reports_a_failing_read_command_stdout() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    std::fs::write(&config, toml).unwrap();
+    fs::write(&config, toml).unwrap();
 
     let mut server = Server::start(&config, &[]);
     let inspect = failure(&server.call("token_inspect", json!({})));

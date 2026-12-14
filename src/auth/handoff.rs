@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow};
 use io_oauth::{rfc6749::state::Oauth20State, rfc7636::pkce::Oauth20PkceCodeVerifier};
 use pimalaya_cli::session::check_stdin;
 use serde::Deserialize;
+use serde_json::from_slice;
 use url::Url;
 
 use crate::error::ErrorCode;
@@ -56,7 +57,7 @@ impl AuthHandoff {
                 .with_context(|| format!("Read the handoff file {source}"))?;
         }
 
-        serde_json::from_slice(&input).map_err(|err| {
+        from_slice(&input).map_err(|err| {
             let (line, column) = (err.line(), err.column());
             anyhow!(
                 "Invalid handoff at line {line} column {column}, expected the \

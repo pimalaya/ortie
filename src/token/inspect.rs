@@ -138,9 +138,11 @@ impl fmt::Display for TokenInspectOutput {
 
 #[cfg(test)]
 mod tests {
+    use io_oauth::rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams;
     use secrecy::SecretString;
+    use serde_json::{to_string, to_value};
 
-    use super::*;
+    use crate::token::inspect::TokenInspectOutput;
 
     #[test]
     fn output_serializes_no_secret() {
@@ -153,7 +155,7 @@ mod tests {
             issued_at: Some(1_700_000_000),
         });
 
-        let json = serde_json::to_string(&output).unwrap();
+        let json = to_string(&output).unwrap();
 
         assert!(!json.contains("access-secret"));
         assert!(!json.contains("refresh-secret"));
@@ -175,7 +177,7 @@ mod tests {
             issued_at: Some(1_700_000_000),
         });
 
-        let json = serde_json::to_value(&output).unwrap();
+        let json = to_value(&output).unwrap();
 
         assert_eq!(json["expiresAt"], "9999-12-31T23:59:59Z");
     }

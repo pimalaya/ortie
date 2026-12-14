@@ -282,6 +282,7 @@ mod tests {
         view::NetProfileView,
     };
     use pimalaya_config::{command::CommandConfig, toml::TomlConfig};
+    use tempfile::NamedTempFile;
     use url::Url;
 
     use crate::{
@@ -290,7 +291,7 @@ mod tests {
     };
 
     fn try_parse(toml: &str) -> Result<Config> {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut file = NamedTempFile::new().unwrap();
         file.write_all(toml.as_bytes()).unwrap();
 
         Config::load(&[file.path().to_path_buf()])
@@ -441,6 +442,17 @@ storage.write.command = ["tee", "token.json"]
         assert!(matches!(profile.proxy, NetProxy::System));
 
         let endpoint = Url::parse("https://login.example.com/token").unwrap();
+        assert!(account.oauth_session(endpoint.clone()).http.alpn.is_empty());
+
+        let account = runtime(
+            r#"
+[accounts.test]
+client-id = "app-id"
+alpn = []
+storage.read.command = ["cat", "token.json"]
+storage.write.command = ["tee", "token.json"]
+"#,
+        );
         assert!(account.oauth_session(endpoint).http.alpn.is_empty());
     }
 
@@ -710,7 +722,7 @@ storage.write.command = ["tee", "token.json"]
     fn load_sample(text: &str, name: &str) -> AccountConfig {
         let context = format!("config.sample.toml, {name}");
 
-        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut file = NamedTempFile::new().unwrap();
         file.write_all(text.as_bytes()).unwrap();
 
         let mut config = Config::load(&[file.path().to_path_buf()])

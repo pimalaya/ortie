@@ -580,7 +580,7 @@ dependencies = [
 [[package]]
 name = "io-net-std"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-net-std?branch=master#9b396145b1b217a6c4c72f3017f27f3cb1ef9785"
+source = "git+https://github.com/pimalaya/io-net-std?branch=master#b0f96da2878d9e3e8a4ef2a4fc5ace85af10e96e"
 dependencies = [
  "io-env",
  "io-free",

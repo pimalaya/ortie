@@ -194,9 +194,28 @@ pub fn welcome<'a>(
 mod tests {
     use std::{fs, path::PathBuf};
 
+    use clap::Parser;
     use pimalaya_config::toml::{AccountError, ConfigMissingError};
+    use tempfile::tempdir;
 
-    use crate::cli::take_account;
+    use crate::{
+        auth::AuthCommand,
+        cli::{Cli, Command, take_account},
+    };
+
+    /// A device code beginning with a dash, after the `--` the printed
+    /// resume ends its options with, is read as the code.
+    #[test]
+    fn a_resume_code_after_the_separator_may_begin_with_a_dash() {
+        let cli = Cli::try_parse_from(["ortie", "auth", "resume", "--", "-dc-test"]).unwrap();
+
+        match cli.cmd {
+            Some(Command::Auth(AuthCommand::Resume(cmd))) => assert_eq!(cmd.input, "-dc-test"),
+            cmd => panic!("{cmd:?}"),
+        }
+
+        assert!(Cli::try_parse_from(["ortie", "auth", "resume", "-dc-test"]).is_err());
+    }
 
     #[test]
     fn a_missing_configuration_is_typed_for_the_welcome() {
@@ -210,7 +229,7 @@ mod tests {
     /// refused rather than one taken at random.
     #[test]
     fn several_default_accounts_are_refused_naming_them() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let account = |name: &str| {
             format!(

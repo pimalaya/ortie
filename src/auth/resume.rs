@@ -6,7 +6,7 @@
 use std::{borrow::Cow, ffi::OsStr};
 
 use anyhow::{Result, anyhow};
-use clap::{Arg, Command, Parser, builder::TypedValueParser, error::ErrorKind};
+use clap::{Arg, Command, Error, Parser, builder::TypedValueParser, error::ErrorKind};
 use pimalaya_cli::printer::Printer;
 use secrecy::SecretString;
 use url::Url;
@@ -237,11 +237,11 @@ impl TypedValueParser for PkceCodeVerifierParser {
         cmd: &Command,
         arg: Option<&Arg>,
         value: &OsStr,
-    ) -> Result<Self::Value, clap::Error> {
+    ) -> Result<Self::Value, Error> {
         Oauth20PkceCodeVerifier::try_from(value.as_encoded_bytes()).map_err(|err| {
             let arg = arg.map(ToString::to_string).unwrap_or_default();
             let message = format!("invalid value for '{arg}': {err}\n");
-            clap::Error::raw(ErrorKind::ValueValidation, message).with_cmd(cmd)
+            Error::raw(ErrorKind::ValueValidation, message).with_cmd(cmd)
         })
     }
 }

@@ -3,19 +3,52 @@
 //! End-to-end coverage of a piped REPL session, driving the real binary
 //! over stdin and stdout.
 
-mod common;
-
 use std::{
+    fs,
     io::{Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
     thread,
 };
 
-use serde_json::Value;
+use serde_json::{Value, from_str};
 use tempfile::TempDir;
 
-use crate::common::*;
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, `input` written to its stdin.
+fn ortie_with_input(config: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
 
 /// The account the sessions run on: a device account whose endpoints
 /// point at a closed port, its token stored as `at-test`.
@@ -47,10 +80,7 @@ fn piped_json_session_prints_errors_on_stdout() {
     assert!(out.status.success(), "{out:?}");
 
     let stdout = String::from_utf8(out.stdout).unwrap();
-    let lines: Vec<Value> = stdout
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let lines: Vec<Value> = stdout.lines().map(|line| from_str(line).unwrap()).collect();
 
     assert_eq!(lines.len(), 4, "stdout: {stdout}");
     assert_eq!(lines[0]["accessToken"], "at-test");
@@ -104,13 +134,13 @@ fn a_failed_refresh_write_keeps_the_issued_token_in_session() {
 
     let dir = TempDir::new().unwrap();
     let token = dir.path().join("token.json");
-    std::fs::write(
+    fs::write(
         &token,
         r#"{"access_token":"at-stale","token_type":"Bearer","refresh_token":"rt-old"}"#,
     )
     .unwrap();
     let config = dir.path().join("config.toml");
-    std::fs::write(
+    fs::write(
         &config,
         format!(
             r#"
@@ -130,10 +160,7 @@ storage.write.command = ["false"]
     let out = ortie_with_input(&config, &["--json", "repl"], input);
 
     let stdout = String::from_utf8(out.stdout).unwrap();
-    let lines: Vec<Value> = stdout
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let lines: Vec<Value> = stdout.lines().map(|line| from_str(line).unwrap()).collect();
 
     assert_eq!(lines.len(), 2, "stdout: {stdout}");
     assert!(lines[0]["error"].is_string(), "stdout: {stdout}");
@@ -153,10 +180,7 @@ fn lines_are_split_as_a_shell_splits_them() {
     assert!(out.status.success(), "{out:?}");
 
     let stdout = String::from_utf8(out.stdout).unwrap();
-    let lines: Vec<Value> = stdout
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let lines: Vec<Value> = stdout.lines().map(|line| from_str(line).unwrap()).collect();
 
     assert_eq!(lines.len(), 3, "stdout: {stdout}");
     assert_eq!(lines[0]["accessToken"], "at-test");
@@ -167,13 +191,13 @@ fn lines_are_split_as_a_shell_splits_them() {
 
 /// Runs a piped text session over `input` on an account whose read
 /// storage command counts its runs, returning the output and the count.
-fn run_counted_session(input: &[u8]) -> (std::process::Output, usize) {
+fn run_counted_session(input: &[u8]) -> (Output, usize) {
     let dir = TempDir::new().unwrap();
     let token = dir.path().join("token.json");
-    std::fs::write(&token, TOKEN).unwrap();
+    fs::write(&token, TOKEN).unwrap();
     let reads = dir.path().join("reads");
     let config = dir.path().join("config.toml");
-    std::fs::write(
+    fs::write(
         &config,
         format!(
             r#"
@@ -191,7 +215,7 @@ storage.write.command = ["tee", "{t}"]
 
     let out = ortie_with_input(&config, &["repl"], input);
 
-    let reads = std::fs::read_to_string(reads).unwrap_or_default();
+    let reads = fs::read_to_string(reads).unwrap_or_default();
     (out, reads.lines().count())
 }
 
@@ -221,7 +245,7 @@ fn a_line_json_flag_applies_to_that_line() {
 
     let stdout = String::from_utf8(out.stdout).unwrap();
     let mut lines = stdout.lines();
-    let inspect: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let inspect: Value = from_str(lines.next().unwrap()).unwrap();
     assert_eq!(inspect["tokenType"], "Bearer", "stdout: {stdout}");
     assert_eq!(lines.next(), Some("at-test"), "stdout: {stdout}");
 }
@@ -231,7 +255,7 @@ fn json_lines(stdout: &[u8]) -> Vec<Value> {
     let stdout = String::from_utf8_lossy(stdout);
     stdout
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap_or_else(|err| panic!("{err}: {line}")))
+        .map(|line| from_str(line).unwrap_or_else(|err| panic!("{err}: {line}")))
         .collect()
 }
 

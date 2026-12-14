@@ -1,33 +1,101 @@
 //! # Client credentials grants
 //!
-//! End-to-end coverage of the two headless grants, driving the real
-//! binary against a local mock authorization server: silent
-//! re-acquisition on expiry, a fresh JWT assertion per mint, and the
-//! certificate renewal hint.
-
-mod common;
+//! The two headless grants, driving the real binary against a local mock
+//! authorization server: silent re-acquisition on expiry, a first
+//! acquisition, the certificate renewal hint and a refused client. The
+//! mock waits on the owner's question Q6 of the two-level-tests change.
 
 use std::{
+    fs,
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
+    process::{Command, Output},
     sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
-use base64_codec::codec::{Base64Alphabet, Base64Codec};
-use serde_json::Value;
+use serde_json::{Value, from_slice, from_str};
 use tempfile::TempDir;
 
-use crate::common::*;
+/// Deterministic 2048-bit test key, the RustCrypto pkcs8 crate's
+/// rsa2048-priv.pem example (mirrors the io-oauth test fixture).
+const KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC2xCxRXxCmqvKC
+xj7b4kJDoXDz+iYzvUgzY39Hyk9vNuA6XSnvwxkayA85DYdLOeMPQU/Owfyg7YHl
+R+3CzTgsdvYckBiXPbn6U3lyp8cB9rd+CYLfwV/AGSfuXnzZS09Zn/BwE6fIKBvf
+Ity8mtfKu3xDEcmC9Y7bchOtRVizMiZtdDrtgZLRiEytuLFHOaja2mbclwgG2ces
+RQyxPQ18V1+xmFNPxhvEG8DwV04OATDHu7+9/cn2puLj4q/xy+rIm6V4hFKNVc+w
+gyeh6MifTgA88oiOkzJB2daVvLus3JC0Tj4JX6NwWOolsT9eKVy+rG3oOKuMUK9h
+4piXW4cvAgMBAAECggEAfsyDYsDtsHQRZCFeIvdKudkboGkAcAz2NpDlEU2O5r3P
+uy4/lhRpKmd6CD8Wil5S5ZaOZAe52XxuDkBk+C2gt1ihTxe5t9QfX0jijWVRcE9W
+5p56qfpjD8dkKMBtJeRV3PxVt6wrT3ZkP97T/hX/eKuyfmWsxKrQvfbbJ+9gppEM
+XEoIXtQydasZwdmXoyxu/8598tGTX25gHu3hYaErXMJ8oh+B0smcPR6gjpDjBTqw
+m++nJN7w0MOjwel0DA2fdhJqFJ7Aqn2AeCBUhCVNlR2wfEz5H7ZFTAlliP1ZJNur
+6zWcogJSaNAE+dZus9b3rcETm61A8W3eY54RZHN2wQKBgQDcwGEkLU6Sr67nKsUT
+ymW593A2+b1+Dm5hRhp+92VCJewVPH5cMaYVem5aE/9uF46HWMHLM9nWu+MXnvGJ
+mOQi7Ny+149Oz9vl9PzYrsLJ0NyGRzypvRbZ0jjSH7Xd776xQ8ph0L1qqNkfM6CX
+eQ6WQNvJEIXcXyY0O6MTj2stZwKBgQDT8xR1fkDpVINvkr4kI2ry8NoEo0ZTwYCv
+Z+lgCG2T/eZcsj79nQk3R2L1mB42GEmvaM3XU5T/ak4G62myCeQijbLfpw5A9/l1
+ClKBdmR7eI0OV3eiy4si480mf/cLTzsC06r7DhjFkKVksDGIsKpfxIFWsHYiIUJD
+vRIn76fy+QKBgQDOaLesGw0QDWNuVUiHU8XAmEP9s5DicF33aJRXyb2Nl2XjCXhh
+fi78gEj0wyQgbbhgh7ZU6Xuz1GTn7j+M2D/hBDb33xjpqWPE5kkR1n7eNAQvLibj
+06GtNGra1rm39ncIywlOYt7p/01dZmmvmIryJV0c6O0xfGp9hpHaNU0S2wKBgCX2
+5ZRCIChrTfu/QjXA7lhD0hmAkYlRINbKeyALgm0+znOOLgBJj6wKKmypacfww8oa
+sLxAKXEyvnU4177fTLDvxrmO99ulT1aqmaq85TTEnCeUfUZ4xRxjx4x84WhyMbTI
+61h65u8EgMuvT8AXPP1Yen5nr1FfubnedREYOXIpAoGAMZlUBtQGIHyt6uo1s40E
+DF+Kmhrggn6e0GsVPYO2ghk1tLNqgr6dVseRtYwnJxpXk9U6HWV8CJl5YLFDPlFx
+mH9FLxRKfHIwbWPh0//Atxt1qwjy5FpILpiEUcvkeOEusijQdFbJJLZvbO0EjYU/
+Uz4xpoYU8cPObY7JmDznKvc=
+-----END PRIVATE KEY-----
+";
+
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, its stdin closed.
+fn ortie(config: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// The failure object a `--json` run printed, failing unless it exited
+/// with 1.
+fn json_failure(out: &Output) -> Value {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    from_slice(&out.stdout).unwrap()
+}
+
+/// The token JSON the storage file holds.
+fn stored(token: &Path) -> Value {
+    from_str(&fs::read_to_string(token).unwrap()).unwrap()
+}
 
 /// The fake DER certificate bytes whose x5t thumbprint is the known
 /// constant asserted by the io-oauth test suite.
 const CERT_DER: &[u8] = b"example-cert-der";
-
-/// `base64url(sha1(CERT_DER))`, precomputed.
-const CERT_X5T: &str = "G8982Odi4bIpR3fqlbW9jOaBYa0";
 
 /// One captured token endpoint request: raw head and form body.
 struct CapturedRequest {
@@ -113,7 +181,7 @@ fn write_cc_config(dir: &Path, addr: SocketAddr, grant_lines: &str) -> (PathBuf,
 
 /// Seeds the storage file with an already expired token.
 fn seed_expired_token(token: &Path) {
-    std::fs::write(
+    fs::write(
         token,
         r#"{"access_token":"at-stale","token_type":"Bearer","expires_in":3600,"issued_at":1000}"#,
     )
@@ -181,114 +249,6 @@ fn token_show_acquires_when_storage_is_empty() {
 }
 
 #[test]
-fn jwt_kind_mints_a_fresh_assertion_per_reacquisition() {
-    let (addr, requests) = start_mock(200, TOKEN_RESPONSE);
-    let dir = TempDir::new().unwrap();
-
-    let key = dir.path().join("key.pem");
-    std::fs::write(&key, KEY_PEM).unwrap();
-
-    // NOTE: PEM-armored flavor, covering the armor-to-DER decoding.
-    let cert = dir.path().join("cert.pem");
-    let mut cert_body = Vec::new();
-    Base64Codec::default().encode_vec(CERT_DER, &mut cert_body);
-    let cert_pem = format!(
-        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
-        String::from_utf8(cert_body).unwrap()
-    );
-    std::fs::write(&cert, cert_pem).unwrap();
-
-    let (config, token) = write_cc_config(
-        dir.path(),
-        addr,
-        &format!(
-            "grant = \"client-credentials-jwt\"\nclient-key = \"{}\"\nclient-cert = \"{}\"",
-            key.display(),
-            cert.display()
-        ),
-    );
-
-    let refresh1 = ortie(&config, &["token", "refresh"]);
-    assert!(refresh1.status.success(), "{refresh1:?}");
-    let stdout = String::from_utf8_lossy(&refresh1.stdout);
-    assert!(
-        stdout.starts_with("Access token of account cc successfully refreshed ("),
-        "{stdout}"
-    );
-    let refresh2 = ortie(&config, &["token", "refresh"]);
-    assert!(refresh2.status.success(), "{refresh2:?}");
-
-    let stored = stored(&token);
-    assert_eq!(stored["access_token"], "at-fresh");
-
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-
-    let mut assertions = Vec::new();
-    for request in requests.iter() {
-        let body = &request.body;
-        assert!(body.contains("grant_type=client_credentials"), "{body}");
-        assert!(body.contains("client_id=app-id"), "{body}");
-        assert!(
-            body.contains("client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer"),
-            "{body}"
-        );
-        assert!(
-            !request.head.to_ascii_lowercase().contains("authorization:"),
-            "the assertion authenticates, no Basic header; head: {}",
-            request.head
-        );
-        assert!(!body.contains("client_secret"), "{body}");
-
-        let assertion = body
-            .split('&')
-            .find_map(|pair| pair.strip_prefix("client_assertion="))
-            .expect("body carries a client_assertion")
-            .to_owned();
-        assertions.push(assertion);
-    }
-
-    let url = Base64Codec {
-        alphabet: Base64Alphabet::Url,
-        ..Base64Codec::default()
-    };
-    let decode_json = |part: &str| -> Value {
-        let mut json = Vec::new();
-        assert!(url.decode_vec(part.as_bytes(), &mut json), "{part}");
-        serde_json::from_slice(&json).unwrap()
-    };
-
-    let mut jtis = Vec::new();
-    for assertion in &assertions {
-        let mut parts = assertion.split('.');
-        let header = decode_json(parts.next().unwrap());
-        let claims = decode_json(parts.next().unwrap());
-        assert!(parts.next().is_some(), "assertion carries a signature");
-
-        assert_eq!(header["alg"], "RS256");
-        assert_eq!(header["x5t"], CERT_X5T);
-
-        assert_eq!(claims["iss"], "app-id");
-        assert_eq!(claims["sub"], "app-id");
-        assert_eq!(claims["aud"], format!("http://{addr}/token"));
-        assert_eq!(
-            claims["scope"],
-            Value::Null,
-            "scope rides the body, not the claims"
-        );
-
-        let iat = claims["iat"].as_u64().unwrap();
-        let exp = claims["exp"].as_u64().unwrap();
-        assert_eq!(exp - iat, 600, "10 minute assertion validity");
-
-        jtis.push(claims["jti"].as_str().unwrap().to_owned());
-    }
-
-    assert_ne!(jtis[0], jtis[1], "each mint carries a unique jti");
-    assert_ne!(assertions[0], assertions[1], "assertions are never reused");
-}
-
-#[test]
 fn invalid_client_on_the_jwt_kind_hints_certificate_renewal() {
     let (addr, _requests) = start_mock(
         400,
@@ -297,9 +257,9 @@ fn invalid_client_on_the_jwt_kind_hints_certificate_renewal() {
     let dir = TempDir::new().unwrap();
 
     let key = dir.path().join("key.pem");
-    std::fs::write(&key, KEY_PEM).unwrap();
+    fs::write(&key, KEY_PEM).unwrap();
     let cert = dir.path().join("cert.der");
-    std::fs::write(&cert, CERT_DER).unwrap();
+    fs::write(&cert, CERT_DER).unwrap();
 
     let (config, _token) = write_cc_config(
         dir.path(),
@@ -321,23 +281,6 @@ fn invalid_client_on_the_jwt_kind_hints_certificate_renewal() {
     );
 }
 
-#[test]
-fn an_error_status_without_an_oauth_body_is_reported() {
-    let (addr, _requests) = start_mock(503, "<html>Service Unavailable</html>");
-    let dir = TempDir::new().unwrap();
-    let (config, token) = write_cc_config(
-        dir.path(),
-        addr,
-        "grant = \"client-credentials\"\nclient-secret.raw = \"s3cret\"",
-    );
-
-    let out = ortie(&config, &["auth", "get"]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("status 503"), "{stdout}");
-    assert!(std::fs::read_to_string(token).unwrap().is_empty());
-}
-
 /// A client secret the server refuses as `invalid_client` is coded
 /// `client-invalid`, its message naming the code as the server spelled it.
 #[test]
@@ -355,36 +298,5 @@ fn invalid_client_is_coded_client_invalid() {
     assert_eq!(failure["code"], "client-invalid", "{failure}");
     let message = "Issue access token error (code invalid_client)";
     assert_eq!(failure["error"], message, "{failure}");
-    assert!(std::fs::read_to_string(token).unwrap().is_empty());
-}
-
-/// A write command echoing the token it was handed before it fails is
-/// reported by its program and exit status, never by that echo.
-#[test]
-fn a_failing_write_command_never_reports_its_stdout() {
-    let (addr, _requests) = start_mock(200, TOKEN_RESPONSE);
-    let dir = TempDir::new().unwrap();
-    let (config, _) = write_cc_config(
-        dir.path(),
-        addr,
-        "grant = \"client-credentials\"\nclient-secret.raw = \"s3cret\"",
-    );
-
-    let toml = std::fs::read_to_string(&config).unwrap();
-    let toml = toml
-        .lines()
-        .map(|line| match line.starts_with("storage.write.command") {
-            true => "storage.write.command = \"cat; exit 1\"",
-            false => line,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    std::fs::write(&config, toml).unwrap();
-
-    let out = ortie(&config, &["--json", "auth", "get"]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-
-    assert_eq!(out.status.code(), Some(1), "{stdout}");
-    assert!(stdout.contains("failed with exit status: 1"), "{stdout}");
-    assert!(!stdout.contains("at-fresh"), "token printed: {stdout}");
+    assert!(fs::read_to_string(token).unwrap().is_empty());
 }

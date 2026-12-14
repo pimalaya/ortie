@@ -1,22 +1,17 @@
 //! # Accounts
 //!
 //! The built binary's `account list`, `account show` and `account
-//! check`, the latter against a local listener standing for the
-//! authorization server and a token file standing for the store, and its
-//! failure object for an account it cannot take or a key the
-//! configuration no longer reads.
+//! check` on local files, the latter with a token file standing for the
+//! store and endpoints the OS refuses, and its failure object for an
+//! account it cannot take or a key the configuration no longer reads.
 
 use std::{
     fs,
-    io::{Read, Write},
-    net::{SocketAddr, TcpListener},
     path::Path,
     process::{Command, Output, Stdio},
-    sync::{Arc, Mutex},
-    thread,
 };
 
-use serde_json::{Value, json};
+use serde_json::{Value, from_str, json};
 use tempfile::TempDir;
 
 /// The token the store holds when the test seeds it.
@@ -28,10 +23,6 @@ const EXPIRED: &str =
 
 /// A token issued in 1970 for an hour, with a refresh token.
 const EXPIRED_REFRESHABLE: &str = r#"{"access_token":"at-test","token_type":"Bearer","expires_in":3600,"issued_at":1000,"refresh_token":"rt-test"}"#;
-
-/// What the listener answers a `HEAD` on an OAuth endpoint, usually.
-const NOT_ALLOWED: &str =
-    "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// Runs the binary with `args` over the configuration `toml`, in a home
 /// of its own, its stdin closed.
@@ -64,7 +55,7 @@ fn run_layers(home: &Path, tomls: &[&str], args: &[&str]) -> Output {
 fn printed(output: &Output, status: i32) -> Value {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(status), "{stdout}");
-    serde_json::from_str(&stdout).unwrap()
+    from_str(&stdout).unwrap()
 }
 
 /// What a `--json` `account check` printed, once it exited with `status`:
@@ -76,7 +67,7 @@ fn checked(output: &Output, status: i32) -> Value {
 
     let mut lines: Vec<Value> = stdout
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap_or_else(|err| panic!("{err}: {line}")))
+        .map(|line| from_str(line).unwrap_or_else(|err| panic!("{err}: {line}")))
         .collect();
     let result = lines.pop().unwrap();
     assert_eq!(result.get("event"), None, "{stdout}");
@@ -124,37 +115,6 @@ fn account(home: &Path, name: &str, lines: &str, token: &str) -> String {
     )
 }
 
-/// A listener answering every connection with `answer` once it read the
-/// request head, which it keeps.
-fn listen(answer: &'static str) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let heads = Arc::new(Mutex::new(Vec::new()));
-    let kept = heads.clone();
-
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let mut head = Vec::new();
-            let mut buf = [0u8; 512];
-
-            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-                match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => head.extend_from_slice(&buf[..n]),
-                }
-            }
-
-            kept.lock()
-                .unwrap()
-                .push(String::from_utf8_lossy(&head).into_owned());
-            let _ = stream.write_all(answer.as_bytes());
-        }
-    });
-
-    (addr, heads)
-}
-
 /// The rows of a check, by name.
 fn rows(json: &Value) -> Vec<&str> {
     let checks = json["checks"].as_array().unwrap();
@@ -195,55 +155,6 @@ home  authorization-code  -
 work  device              default
 ";
     assert_eq!(text, expected);
-}
-
-/// The check runs the read command, reads the token it printed, and
-/// sends each endpoint one `HEAD` carrying nothing but its target and
-/// host, any HTTP answer counting; the write command never runs.
-#[test]
-fn account_check_reads_the_storage_and_sends_each_endpoint_a_head() {
-    let home = TempDir::new().unwrap();
-    let (addr, heads) = listen(NOT_ALLOWED);
-    let lines = format!(
-        "endpoints.authorization = \"http://{addr}/authorize\"\n\
-         endpoints.token = \"http://{addr}/token?tenant=x\"\n\
-         endpoints.revocation = \"http://{addr}/revoke\"\n\
-         endpoints.redirection = \"http://127.0.0.1:1/callback\""
-    );
-    let toml = account(home.path(), "work", &lines, TOKEN);
-
-    let output = run(home.path(), &toml, &["--json", "account", "check"]);
-    let ok = |check: &str| json!({ "check": check, "ok": true, "code": null, "error": null, "tls": null });
-    let expected = json!({
-        "account": "work",
-        "checks": [
-            ok("storage"),
-            ok("token"),
-            ok("endpoints.authorization"),
-            ok("endpoints.token"),
-            ok("endpoints.revocation"),
-        ]
-    });
-    assert_eq!(checked(&output, 0), expected);
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let first = r#"{"event":"check-finished","account":"work","check":"storage","ok":true,"code":null,"error":null,"tls":null}"#;
-    assert_eq!(stdout.lines().next(), Some(first), "{stdout}");
-    assert_eq!(stdout.lines().count(), 6, "{stdout}");
-
-    let head = |target: &str| {
-        format!("HEAD {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n")
-    };
-    let heads = heads.lock().unwrap().clone();
-    assert_eq!(
-        heads,
-        [head("/authorize"), head("/token?tenant=x"), head("/revoke")]
-    );
-
-    assert!(!home.path().join("written.json").exists());
-
-    let output = run(home.path(), &toml, &["account", "check"]);
-    assert_eq!(printed_text(&output, 0), "All 5 checks of work passed\n");
 }
 
 /// Every row prints whatever the others did, and a failed one exits 3
@@ -287,59 +198,6 @@ fn a_failed_row_exits_3_and_keeps_the_others() {
         "{text}"
     );
     assert!(text.contains("\nendpoints.token:  Cannot reach"), "{text}");
-}
-
-/// An endpoint the grant needs fails its row before any request, coded
-/// as `auth get` codes it; the other rows still run, and an endpoint the
-/// grant has no use for is not checked.
-#[test]
-fn an_endpoint_the_grant_needs_is_coded_endpoint_missing() {
-    let home = TempDir::new().unwrap();
-    let (addr, heads) = listen(NOT_ALLOWED);
-    let lines = format!(
-        "grant = \"device\"\n\
-         endpoints.authorization = \"http://{addr}/authorize\"\n\
-         endpoints.token = \"http://{addr}/token\""
-    );
-    let toml = account(home.path(), "work", &lines, TOKEN);
-
-    let output = run(home.path(), &toml, &["--json", "account", "check"]);
-    let json = checked(&output, 3);
-    let names = [
-        "storage",
-        "token",
-        "endpoints.device-authorization",
-        "endpoints.token",
-    ];
-    assert_eq!(rows(&json), names);
-
-    let missing = row(&json, "endpoints.device-authorization");
-    assert_eq!(missing["code"], "endpoint-missing", "{json}");
-    let message = "Missing endpoints.device-authorization in the account config";
-    assert_eq!(missing["error"], message, "{json}");
-    assert_eq!(missing["tls"], Value::Null, "{json}");
-    assert_eq!(row(&json, "endpoints.token")["ok"], true, "{json}");
-
-    let head = format!("HEAD /token HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
-    assert_eq!(*heads.lock().unwrap(), [head]);
-}
-
-/// A server answering something else than HTTP is not reached.
-#[test]
-fn an_answer_that_is_no_http_fails_the_endpoint() {
-    let home = TempDir::new().unwrap();
-    let (addr, _) = listen("SSH-2.0-OpenSSH_9.9\r\n");
-    let lines =
-        format!("grant = \"client-credentials\"\nendpoints.token = \"http://{addr}/token\"");
-    let toml = account(home.path(), "work", &lines, TOKEN);
-
-    let output = run(home.path(), &toml, &["--json", "account", "check"]);
-    let json = checked(&output, 3);
-    let error = row(&json, "endpoints.token")["error"].as_str().unwrap();
-    assert!(
-        error.ends_with("The answer is no HTTP status line"),
-        "{error}"
-    );
 }
 
 /// The token row reads what the storage returned, sending nothing: an

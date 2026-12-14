@@ -7,7 +7,11 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_oauth::{client::Oauth20Run, rfc7009::revoke::*};
+use io_oauth::{
+    client::Oauth20Run,
+    rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams,
+    rfc7009::revoke::{Oauth20TokenRevokeParams, Oauth20TokenTypeHint},
+};
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use secrecy::ExposeSecret;
@@ -32,21 +36,8 @@ impl TokenRevokeCommand {
         };
 
         let token = account.resolve_token()?;
-
-        // NOTE: RFC 7009 section 2.1 recommends the refresh token, whose
-        // revocation also invalidates the access tokens of its grant.
-        let (revoked, secret, hint) = match &token.refresh_token {
-            Some(refresh) => (
-                TokenKind::RefreshToken,
-                refresh.expose_secret().to_string(),
-                Oauth20TokenTypeHint::RefreshToken,
-            ),
-            None => (
-                TokenKind::AccessToken,
-                token.access_token.expose_secret().to_string(),
-                Oauth20TokenTypeHint::AccessToken,
-            ),
-        };
+        let (revoked, secret, hint) = revoked_token(&token);
+        let secret = secret.to_owned();
 
         let mut app = App::with_terminal(&account.net);
 
@@ -66,6 +57,27 @@ impl TokenRevokeCommand {
                 None,
             )),
         }
+    }
+}
+
+/// Which of the stored `token` is revoked, its secret and the hint sent
+/// with it: the refresh token when one is stored, as RFC 7009 section
+/// 2.1 recommends, its revocation also invalidating the access tokens of
+/// its grant, else the access token.
+fn revoked_token(
+    token: &Oauth20AccessTokenSuccessParams,
+) -> (TokenKind, &str, Oauth20TokenTypeHint) {
+    match &token.refresh_token {
+        Some(refresh) => (
+            TokenKind::RefreshToken,
+            refresh.expose_secret(),
+            Oauth20TokenTypeHint::RefreshToken,
+        ),
+        None => (
+            TokenKind::AccessToken,
+            token.access_token.expose_secret(),
+            Oauth20TokenTypeHint::AccessToken,
+        ),
     }
 }
 
@@ -93,5 +105,49 @@ impl fmt::Display for TokenRevokeOutput {
             TokenKind::AccessToken => writeln!(f, "Access token successfully revoked"),
             TokenKind::RefreshToken => writeln!(f, "Refresh token successfully revoked"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use io_oauth::{
+        rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams,
+        rfc7009::revoke::Oauth20TokenTypeHint,
+    };
+    use serde_json::{from_str, json, to_value};
+
+    use crate::token::revoke::{TokenKind, TokenRevokeOutput, revoked_token};
+
+    fn token(json: &str) -> Oauth20AccessTokenSuccessParams {
+        from_str(json).unwrap()
+    }
+
+    /// A stored refresh token is the one revoked, hinted as such, and
+    /// the receipt names it.
+    #[test]
+    fn the_refresh_token_is_revoked_when_one_is_stored() {
+        let stored = token(r#"{"access_token":"at","token_type":"Bearer","refresh_token":"rt"}"#);
+        let (revoked, secret, hint) = revoked_token(&stored);
+
+        assert_eq!(revoked, TokenKind::RefreshToken);
+        assert_eq!(secret, "rt");
+        assert!(matches!(hint, Oauth20TokenTypeHint::RefreshToken));
+
+        let receipt = to_value(TokenRevokeOutput { revoked }).unwrap();
+        assert_eq!(receipt, json!({ "revoked": "refresh-token" }));
+    }
+
+    /// Without a refresh token, the access token is revoked.
+    #[test]
+    fn without_a_refresh_token_the_access_token_is_revoked() {
+        let stored = token(r#"{"access_token":"at","token_type":"Bearer"}"#);
+        let (revoked, secret, hint) = revoked_token(&stored);
+
+        assert_eq!(revoked, TokenKind::AccessToken);
+        assert_eq!(secret, "at");
+        assert!(matches!(hint, Oauth20TokenTypeHint::AccessToken));
+
+        let receipt = to_value(TokenRevokeOutput { revoked }).unwrap();
+        assert_eq!(receipt, json!({ "revoked": "access-token" }));
     }
 }

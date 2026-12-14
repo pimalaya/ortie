@@ -161,7 +161,7 @@ Ortie follows the [OAuth 2.1](https://datatracker.ietf.org/doc/draft-ietf-oauth-
 <details>
   <summary>Sources</summary>
 
-  Requires [Rust](https://www.rust-lang.org/tools/install) 1.89 or later:
+  Requires [Rust](https://www.rust-lang.org/tools/install) 1.92 or later:
 
   ```sh
   git clone https://github.com/pimalaya/ortie

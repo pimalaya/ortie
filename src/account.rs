@@ -420,8 +420,18 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::{
+        os::unix::process::ExitStatusExt,
+        process::{ExitStatus, Output},
+    };
+
+    #[cfg(unix)]
+    use pimalaya_config::command::CommandConfig;
     use url::Url;
 
+    #[cfg(unix)]
+    use crate::account::failure_reason;
     use crate::account::{loopback_port, with_bound_port};
 
     fn url(uri: &str) -> Url {
@@ -458,5 +468,29 @@ mod tests {
     fn a_named_port_leaves_the_redirection_as_it_is() {
         let uri = url("http://127.0.0.1:8080/cb");
         assert_eq!(with_bound_port(&uri, 8080, 8080).unwrap(), uri);
+    }
+
+    /// A storage command echoing the token it was handed before it fails
+    /// is reported by its program and exit status, never by that echo;
+    /// what it wrote on stderr is reported instead when there is some.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_storage_command_never_reports_its_stdout() {
+        let command = CommandConfig::Argv {
+            program: String::from("tee"),
+            args: vec![String::from("token.json")],
+        };
+        let mut output = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: b"{\"access_token\":\"at-fresh\"}".to_vec(),
+            stderr: Vec::new(),
+        };
+
+        let reason = failure_reason(&command, &output);
+        assert_eq!(reason, "tee failed with exit status: 1");
+
+        output.stderr = b"  tee: token.json: Permission denied\n".to_vec();
+        let reason = failure_reason(&command, &output);
+        assert_eq!(reason, "tee: token.json: Permission denied");
     }
 }

@@ -291,20 +291,32 @@ fn account_code(cause: &(dyn StdError + 'static)) -> Option<ErrorCode> {
 
 #[cfg(test)]
 mod tests {
-    use pimalaya_cli::error::with_code;
-    use serde::de::DeserializeOwned;
+    use std::fmt::Debug;
 
-    use super::*;
+    use anyhow::Error;
+    use io_oauth::{
+        client::error::Oauth20ClientError,
+        rfc6749::{
+            auth_response::Oauth20AuthErrorCode, issue_access_token::Oauth20AccessTokenErrorCode,
+            refresh_access_token::Oauth20AccessTokenRefreshError,
+        },
+        rfc7009::revoke::{Oauth20TokenRevokeError, Oauth20TokenRevokeErrorCode},
+    };
+    use pimalaya_cli::error::{code_of, with_code};
+    use serde::de::DeserializeOwned;
+    use serde_json::from_value;
+
+    use crate::error::{ErrorCode, OauthErrorCode, code, oauth_error};
 
     /// Every wire spelling reads back, through io-oauth's own serde
     /// names, as the code it spells.
     fn assert_wire_round_trips<C>(codes: &[C])
     where
-        C: OauthErrorCode + DeserializeOwned + std::fmt::Debug,
+        C: OauthErrorCode + DeserializeOwned + Debug,
     {
         for code in codes {
             let wire = code.wire().unwrap();
-            let read: C = serde_json::from_value(wire.into()).unwrap();
+            let read: C = from_value(wire.into()).unwrap();
             assert_eq!(read.wire(), Some(wire), "{code:?}");
         }
     }
@@ -369,21 +381,87 @@ mod tests {
         );
     }
 
+    /// A device poll the user denied, or whose code expired, is coded
+    /// by its OAuth code, its message naming the code as the server
+    /// spelled it.
+    #[test]
+    fn a_refused_device_poll_is_coded_by_its_oauth_code() {
+        let cases = [
+            (
+                Oauth20AccessTokenErrorCode::AccessDenied,
+                ErrorCode::PermissionDenied,
+                "access_denied",
+            ),
+            (
+                Oauth20AccessTokenErrorCode::ExpiredToken,
+                ErrorCode::DeviceCodeExpired,
+                "expired_token",
+            ),
+        ];
+
+        for (error, expected, wire) in cases {
+            let err = oauth_error(
+                "Issue access token error",
+                &error,
+                None::<String>,
+                None::<String>,
+                None,
+            );
+
+            assert_eq!(code(&err), Some(expected), "{wire}");
+            let message = format!("Issue access token error (code {wire})");
+            assert_eq!(err.to_string(), message);
+            assert_eq!(err.chain().count(), 1, "{wire}");
+        }
+    }
+
+    /// A revocation refused with a code no failure object names is left
+    /// uncoded, its message naming the code.
+    #[test]
+    fn a_rejected_revocation_is_uncoded_and_named() {
+        let err = oauth_error(
+            "Revoke token error",
+            &Oauth20TokenRevokeErrorCode::UnsupportedTokenType,
+            None::<String>,
+            None::<String>,
+            None,
+        );
+
+        assert_eq!(code(&err), None);
+        let message = "Revoke token error (code unsupported_token_type)";
+        assert_eq!(err.to_string(), message);
+    }
+
+    /// A 403 or a 429 answered without an OAuth body is coded by its
+    /// status, at the token endpoint as at the revocation one, the
+    /// messages kept.
     #[test]
     fn a_bare_status_is_coded_with_its_messages_kept() {
-        let status = Oauth20AccessTokenRefreshError::Status(429);
-        let err = Error::from(Oauth20ClientError::from(status)).context("Refresh token");
-        let messages: Vec<_> = err.chain().map(ToString::to_string).collect();
+        let cases = [
+            (403, ErrorCode::PermissionDenied),
+            (429, ErrorCode::RateLimited),
+        ];
 
-        assert_eq!(code_of::<ErrorCode>(&err), None);
-        assert_eq!(code(&err), Some(ErrorCode::RateLimited));
+        for (status, expected) in cases {
+            let refresh = Oauth20ClientError::from(Oauth20AccessTokenRefreshError::Status(status));
+            let revoke = Oauth20ClientError::from(Oauth20TokenRevokeError::Status(status));
 
-        let err = with_code(err, code);
-        assert_eq!(code_of::<ErrorCode>(&err), Some(ErrorCode::RateLimited));
-        assert_eq!(
-            err.chain().map(ToString::to_string).collect::<Vec<_>>(),
-            messages
-        );
+            for err in [refresh, revoke] {
+                let err = Error::from(err).context("Refresh token");
+                let messages: Vec<_> = err.chain().map(ToString::to_string).collect();
+                assert!(messages[1].contains(&status.to_string()), "{messages:?}");
+
+                assert_eq!(code_of::<ErrorCode>(&err), None);
+                assert_eq!(code(&err), Some(expected), "{messages:?}");
+
+                let err = with_code(err, code);
+                assert_eq!(code_of::<ErrorCode>(&err), Some(expected));
+                assert_eq!(
+                    err.chain().map(ToString::to_string).collect::<Vec<_>>(),
+                    messages
+                );
+            }
+        }
     }
 
     #[test]

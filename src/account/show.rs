@@ -21,6 +21,7 @@ use pimalaya_config::{
 };
 use schemars::JsonSchema;
 use serde::Serialize;
+use url::Url;
 
 use crate::config::{AccountConfig, Config, GrantConfig, PkceConfig};
 
@@ -121,7 +122,7 @@ impl AccountShow {
     /// The properties of the account `name` loaded as `config`.
     pub fn new(name: String, config: &AccountConfig) -> Self {
         let endpoints = &config.endpoints;
-        let url = |url: &Option<url::Url>| url.as_ref().map(|url| url.to_string());
+        let url = |url: &Option<Url>| url.as_ref().map(|url| url.to_string());
 
         Self {
             name,
@@ -533,6 +534,8 @@ mod tests {
 
     use pimalaya_config::{secret::Secret, toml::TomlConfig};
     use secrecy::ExposeSecret;
+    use serde_json::{json, to_value};
+    use tempfile::NamedTempFile;
 
     use crate::{
         account::show::{AccountShow, AccountShowOutput},
@@ -542,7 +545,7 @@ mod tests {
     /// The account `name` of the configuration `toml`, as the loader
     /// `-c` uses reads it.
     fn load(toml: &str, name: &str) -> AccountConfig {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut file = NamedTempFile::new().unwrap();
         file.write_all(toml.as_bytes()).unwrap();
 
         let mut config = Config::load(&[file.path().to_path_buf()]).unwrap();
@@ -653,9 +656,9 @@ storage.write.command = "true"
 "#;
 
         let account = AccountShow::new(String::from("a"), &load(toml, "a"));
-        let json = serde_json::to_value(AccountShowOutput { account }).unwrap();
+        let json = to_value(AccountShowOutput { account }).unwrap();
 
-        let redacted = serde_json::json!({ "raw": null, "redacted": true });
+        let redacted = json!({ "raw": null, "redacted": true });
         assert_eq!(json["account"]["clientSecret"], redacted);
         assert!(!json.to_string().contains("s3cret"), "{json}");
     }
@@ -678,12 +681,12 @@ storage.write.command = "true"
 "#;
 
         let account = AccountShow::new(String::from("a"), &load(toml, "a"));
-        let json = serde_json::to_value(AccountShowOutput { account }).unwrap();
+        let json = to_value(AccountShowOutput { account }).unwrap();
         assert_eq!(json["account"].get("tls"), None, "{json}");
 
         let account = AccountShow::new(String::from("b"), &load(toml, "b"));
-        let json = serde_json::to_value(AccountShowOutput { account }).unwrap();
-        let tls = serde_json::json!({ "rustls": {}, "cert": "/etc/ortie/ca.pem" });
+        let json = to_value(AccountShowOutput { account }).unwrap();
+        let tls = json!({ "rustls": {}, "cert": "/etc/ortie/ca.pem" });
         assert_eq!(json["account"]["tls"], tls, "{json}");
     }
 }

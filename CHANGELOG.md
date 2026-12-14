@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - Changed the requests' `Host` header to leave out the scheme's default port, as io-http writes it.
 
+- Changed the minimum Rust version to 1.92 (from 1.89), the one io-net-std declares.
+
 ## [3.1.0] - 2026-11-28
 
 ### Added

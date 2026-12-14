@@ -13,9 +13,10 @@
 
 use std::{sync::Arc, time::Duration};
 
+use io_free::app;
 use io_net_std::view::NetView;
 
-io_free::app! {
+app! {
     net: io_net_std;
     env: io_env_std;
     fs: io_fs_std;
