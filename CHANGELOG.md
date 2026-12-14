@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
-- Changed every network exchange, the configuration loading and the secret commands to run on one io-free catalogue (src/app.rs) over io-free-hosts, in place of pimalaya-stream and io-oauth's removed std client. Commands, outputs, exit codes and configuration keys are unchanged; the `tls` table is now pimalaya-config's own, with the same keys.
+- Changed every network exchange, the configuration loading and the secret commands to run on one io-free catalogue (src/app.rs) over the std host of each domain (io-net-std, io-env-std, io-fs-std, io-process-std, io-time-std), in place of pimalaya-stream and io-oauth's removed std client. Commands, outputs, exit codes and configuration keys are unchanged; the `tls` table is now pimalaya-config's own, with the same keys.
 
 - Changed a device wait (`auth get` on the device grant in a terminal, `auth resume <DEVICE_CODE>`) to go on polling after a network failure, the interval doubling up to one minute, until the device code expires (RFC 8628 section 3.5), where it failed at the first one. A refusal still ends it at once. This is io-oauth's device wait.
 

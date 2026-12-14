@@ -20,8 +20,9 @@
 use std::{collections::HashMap, fmt, path::PathBuf};
 
 use anyhow::Result;
-use io_free::{fs::path::FsPath, run::Run};
-use io_free_hosts::fs::std::fs_path_from_std;
+use io_free::run::Run;
+use io_fs::path::FsPath;
+use io_fs_std::fs_path_from_std;
 use pimalaya_config::{
     command::CommandConfig,
     net::TlsConfig,
@@ -274,10 +275,11 @@ mod tests {
     use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 
     use anyhow::Result;
-    use io_free::net::connect::NetProfile;
-    use io_free_hosts::{
-        net::{proxy::NetProxy, view::NetProfileView},
+    use io_net::connect::NetProfile;
+    use io_net_std::{
+        proxy::NetProxy,
         tls::{RustlsCrypto, TlsProvider},
+        view::NetProfileView,
     };
     use pimalaya_config::{command::CommandConfig, toml::TomlConfig};
     use url::Url;

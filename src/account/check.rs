@@ -10,13 +10,10 @@ use std::fmt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
-use io_free::{
-    io::Io,
-    net::{
-        NetError, NetIo,
-        connect::{NetEndpoint, NetProfile},
-    },
-    run::Run,
+use io_free::{io::Io, run::Run};
+use io_net::{
+    NetAsk, NetError, NetIo,
+    connect::{NetEndpoint, NetProfile},
 };
 use io_oauth::rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams;
 use log::debug;

@@ -9,8 +9,9 @@
 //!
 //! Ortie is a thin, config-driven front-end over [io-oauth], the OAuth
 //! engine: I/O-free coroutines organised per RFC, run through its
-//! `Oauth20Run` commands on the catalogue [`app`] declares, the io-free
-//! modules of [io-free-hosts] (network, environment, files, programs,
+//! `Oauth20Run` commands on the catalogue [`app`] declares, the std host
+//! of each io-free domain ([io-net-std], io-env-std, io-fs-std,
+//! io-process-std, io-time-std: network, environment, files, programs,
 //! clock). This repository is only the glue around it.
 //!
 //! What every Pimalaya CLI shares comes from [pimalaya-cli] (the flags,
@@ -84,7 +85,7 @@
 //! exchanging one.
 //!
 //! [io-oauth]: https://docs.rs/io-oauth
-//! [io-free-hosts]: https://github.com/pimalaya/io-free-hosts
+//! [io-net-std]: https://github.com/pimalaya/io-net-std
 //! [pimalaya-cli]: https://docs.rs/pimalaya-cli
 //! [pimalaya-config]: https://docs.rs/pimalaya-config
 

@@ -25,8 +25,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
-use io_free::{net::connect::NetProfile, run::Run};
-use io_free_hosts::net::view::NetView;
+use io_free::run::Run;
+use io_net::connect::NetProfile;
+use io_net_std::view::NetView;
 use log::debug;
 use pimalaya_cli::printer::Printer;
 use pimalaya_config::{
