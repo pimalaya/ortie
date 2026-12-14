@@ -32,7 +32,7 @@ use log::debug;
 use pimalaya_cli::printer::Printer;
 use pimalaya_config::{
     command::CommandConfig,
-    net::{TlsConfig, profile_view},
+    net::{TlsConfig, view::profile_view},
     secret::{Secret, SecretResolver},
 };
 use secrecy::SecretString;
