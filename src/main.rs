@@ -85,7 +85,7 @@
 //! exchanging one.
 //!
 //! [io-oauth]: https://docs.rs/io-oauth
-//! [io-net-std]: https://github.com/pimalaya/io-net-std
+//! [io-net-std]: https://github.com/io-free/io-net-std
 //! [pimalaya-cli]: https://docs.rs/pimalaya-cli
 //! [pimalaya-config]: https://docs.rs/pimalaya-config
 

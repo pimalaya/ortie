@@ -83,5 +83,5 @@ v2 rewrote Ortie as a pure CLI over io-oauth.
 - **A hook's `notify` table needs the `notify` cargo feature**, off by default.
 - **`--debug` and `--trace` are `--log-level debug` and `--log-level trace`**, and `--quiet` is gone, logs being off by default.
 - **`manuals` and `completions` are `manual` and `completion`**, printing to stdout: `ortie manual --dir ./man`, `ortie completion bash > ortie.bash`.
-- **The library target is gone**: depend on [io-oauth](https://github.com/pimalaya/io-oauth).
+- **The library target is gone**: depend on [io-oauth](https://github.com/io-free/io-oauth).
 - **The cargo features `command` and `keyring` are gone**, and `notify` leaves the default set.

@@ -15,10 +15,10 @@ Everything below documents only what differs from the Pimalaya standards.
 
 Ortie is a pure CLI binary: the glue between a user's TOML configuration and the OAuth engine it drives. Fixes usually land in one of two places, so triage before patching:
 
-- OAuth wire semantics (grants, PKCE, token requests) belong in [io-oauth](https://github.com/pimalaya/io-oauth);
+- OAuth wire semantics (grants, PKCE, token requests) belong in [io-oauth](https://github.com/io-free/io-oauth);
 - configuration shape, samples, token storage and command UX live here.
 
-The shared clap, printer, first-run welcome, REPL loop and MCP protocol come from [pimalaya/cli](https://github.com/pimalaya/cli), the TOML loader, account resolution and secret resolution from [pimalaya/config](https://github.com/pimalaya/config), and the network, environment, file, process and clock modules of the io-free catalogue (src/app.rs) from the std host crate of each domain ([pimalaya/io-net-std](https://github.com/pimalaya/io-net-std) and its siblings io-env-std, io-fs-std, io-process-std and io-time-std).
+The shared clap, printer, first-run welcome, REPL loop and MCP protocol come from [pimalaya/cli](https://github.com/pimalaya/cli), the TOML loader, account resolution and secret resolution from [pimalaya/config](https://github.com/pimalaya/config), and the network, environment, file, process and clock modules of the io-free catalogue (src/app.rs) from the std host crate of each domain ([io-free/io-net-std](https://github.com/io-free/io-net-std) and its siblings io-env-std, io-fs-std, io-process-std and io-time-std).
 
 ## Feature matrix
 

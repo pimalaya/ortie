@@ -471,7 +471,7 @@ MIGRATION.md lists what to act on when upgrading from 2.x, and from 1.x.
 
 - Removed the library target.
 
-  Ortie is now a pure CLI binary; library users should depend on [io-oauth](https://github.com/pimalaya/io-oauth) directly.
+  Ortie is now a pure CLI binary; library users should depend on [io-oauth](https://github.com/io-free/io-oauth) directly.
 
 - Removed every non-TLS cargo feature (`oauth2`, its `rfc6749` alias, `command`, `cli`, `client`).
 
