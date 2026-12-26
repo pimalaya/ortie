@@ -3,21 +3,62 @@
 //! `token refresh` and the refresh `token show` makes on its own, against
 //! a mock token endpoint refusing the refresh token as `invalid_grant`,
 //! as a server rotating refresh tokens does once another process of the
-//! same account refreshed first, and against no endpoint at all.
-
-mod common;
+//! same account refreshed first (waiting on the owner's question Q3 of
+//! the two-level-tests change), and against no endpoint at all.
 
 use std::{
     fs,
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
+    process::{Command, Output},
     thread,
 };
 
+use serde_json::{Value, from_slice, from_str};
 use tempfile::TempDir;
 
-use crate::common::*;
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, its stdin closed.
+fn ortie(config: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// The failure object a `--json` run printed, failing unless it exited
+/// with 1.
+fn json_failure(out: &Output) -> Value {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    from_slice(&out.stdout).unwrap()
+}
+
+/// The token JSON the storage file holds.
+fn stored(token: &Path) -> Value {
+    from_str(&fs::read_to_string(token).unwrap()).unwrap()
+}
 
 /// The token the account read before refreshing, expired.
 const STALE: &str = r#"{"access_token":"at-stale","token_type":"Bearer","expires_in":3600,"issued_at":1000,"refresh_token":"rt-stale"}"#;
@@ -79,22 +120,6 @@ fn a_refresh_another_process_won_takes_the_token_it_stored() {
     assert_eq!(refresh.status.code(), Some(0), "{stdout}");
     assert!(stdout.starts_with(r#"{"account":"a","#), "{stdout}");
     assert_eq!(stored(&token)["access_token"], "at-rotated");
-}
-
-#[test]
-fn a_refused_refresh_with_an_unchanged_store_stays_refused() {
-    let dir = TempDir::new().unwrap();
-    let (config, token) = write_account(dir.path(), "http://127.0.0.1:1/token");
-    let addr = start_mock(token.clone(), None);
-
-    let config_text = fs::read_to_string(&config).unwrap();
-    let config_text =
-        config_text.replace("http://127.0.0.1:1/token", &format!("http://{addr}/token"));
-    fs::write(&config, config_text).unwrap();
-
-    let failure = json_failure(&ortie(&config, &["--json", "token", "show"]));
-    assert_eq!(failure["code"], "grant-invalid", "{failure}");
-    assert_eq!(stored(&token)["access_token"], "at-stale");
 }
 
 /// A refresh `token show` makes on its own says so when the endpoint

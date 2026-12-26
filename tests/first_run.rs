@@ -11,7 +11,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use serde_json::Value;
+use serde_json::{Value, from_slice};
 use tempfile::TempDir;
 
 /// An account whose storage commands are never run by these tests.
@@ -81,7 +81,7 @@ fn a_bare_invocation_under_json_is_a_refused_command_line() {
         let output = run(home.path(), &["--json", "-c", path.to_str().unwrap()]);
 
         assert_eq!(output.status.code(), Some(2), "{}", text(&output.stdout));
-        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let json: Value = from_slice(&output.stdout).unwrap();
         assert_eq!(json["code"], "usage-invalid", "{json}");
         assert_eq!(json["error"], "A command is required, see --help", "{json}");
     }
@@ -107,7 +107,7 @@ fn a_json_caller_gets_the_missing_configuration_as_the_failure_object() {
     let output = run(home.path(), &args);
 
     assert_eq!(output.status.code(), Some(1));
-    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let json: Value = from_slice(&output.stdout).unwrap();
     let error = json["error"].as_str().unwrap();
     assert!(error.contains(&path.display().to_string()), "{error}");
     assert!(error.contains("config.sample.toml"), "{error}");
@@ -124,7 +124,7 @@ fn a_config_path_holding_a_colon_is_one_path() {
     let output = run(home.path(), &args);
 
     assert!(output.status.success(), "{}", text(&output.stdout));
-    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let json: Value = from_slice(&output.stdout).unwrap();
     assert_eq!(json["accounts"][0]["name"], "a");
 }
 
@@ -172,7 +172,7 @@ fn the_config_environment_variable_is_not_read() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
-    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let json: Value = from_slice(&output.stdout).unwrap();
     let error = json["error"].as_str().unwrap();
     assert!(error.contains("No configuration found"), "{error}");
 }

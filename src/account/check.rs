@@ -6,25 +6,26 @@
 //! the TLS configured. Each row prints as an event once checked, then
 //! the report lists them all.
 
-use std::{
-    fmt,
-    io::{Read, Write},
-};
+use std::fmt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
-use io_oauth::{
-    client::Oauth20ClientStd, rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams,
+use io_free::{io::Io, run::Run};
+use io_net::{
+    NetAsk, NetError, NetIo,
+    connect::{NetEndpoint, NetProfile},
 };
+use io_oauth::rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams;
 use log::debug;
 use pimalaya_cli::{error::PartialOutcome, fields::Fields, printer::Printer, sanitize};
-use pimalaya_stream::tls::{RustlsCrypto, Tls, TlsProvider};
+use pimalaya_config::net::{RustlsCryptoConfig, TlsConfig, TlsProviderConfig};
 use schemars::JsonSchema;
 use serde::Serialize;
 use url::{Position, Url};
 
 use crate::{
     account::{Account, TOKEN_MISSING},
+    app::App,
     config::GrantConfig,
     error::{self, ErrorCode},
     token::{
@@ -195,25 +196,34 @@ fn endpoints(account: &Account) -> Vec<(&'static str, Option<&Url>, bool)> {
 /// Sends `url` one `HEAD` request, over a connection opened as the grants
 /// open theirs, and reads the status line of the answer.
 fn reach(account: &Account, url: &Url) -> Result<()> {
-    let client = Oauth20ClientStd::connect(url.clone(), &account.tls, account.client_id.clone())?;
-    let mut stream = client.stream;
+    let alpn = account.oauth_session(url.clone()).http.alpn;
+    let endpoint = endpoint(url, &alpn)?;
+    let request = head_request(url);
 
+    let mut app = App::with_terminal(&account.net);
+    let answer = app.run(|io| status_line(io, endpoint, request))?;
+
+    match status_code(&answer) {
+        Some(status) => {
+            debug!("{url} answered {status}");
+            Ok(())
+        }
+        None => bail!("The answer is no HTTP status line"),
+    }
+}
+
+/// The `HEAD` request the probe sends `url`: its target and host, and
+/// nothing else but the connection closing after the answer.
+fn head_request(url: &Url) -> String {
     let target = &url[Position::BeforePath..Position::AfterQuery];
     let host = &url[Position::BeforeHost..Position::AfterPort];
-    let request = format!("HEAD {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes())?;
+    format!("HEAD {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+}
 
-    let mut answer = Vec::new();
-    let mut buf = [0; 256];
-
-    while !answer.windows(2).any(|w| w == b"\r\n") && answer.len() < STATUS_LINE_MAX {
-        match stream.read(&mut buf)? {
-            0 => break,
-            n => answer.extend_from_slice(&buf[..n]),
-        }
-    }
-
-    let answer = String::from_utf8_lossy(&answer);
+/// The status code of `answer` when it opens with an HTTP status line,
+/// whatever the status.
+fn status_code(answer: &[u8]) -> Option<String> {
+    let answer = String::from_utf8_lossy(answer);
     let mut words = answer.lines().next().unwrap_or_default().split(' ');
 
     match (words.next(), words.next()) {
@@ -222,30 +232,78 @@ fn reach(account: &Account, url: &Url) -> Result<()> {
                 && status.len() == 3
                 && status.bytes().all(|b| b.is_ascii_digit()) =>
         {
-            debug!("{url} answered {status}");
-            Ok(())
+            Some(status.to_owned())
         }
-        _ => bail!("The answer is no HTTP status line"),
+        _ => None,
     }
+}
+
+/// Where the probe of `url` connects: TCP for `http`, TLS offering `alpn`
+/// for `https`.
+fn endpoint(url: &Url, alpn: &[String]) -> Result<NetEndpoint> {
+    let Some(host) = url.host_str() else {
+        bail!("OAuth 2.0 URL `{url}` has no host");
+    };
+
+    let Some(port) = url.port_or_known_default() else {
+        bail!("OAuth 2.0 URL `{url}` has no port");
+    };
+
+    let host = host.to_owned();
+
+    match url.scheme() {
+        "https" => Ok(NetEndpoint::Tls {
+            host,
+            port,
+            alpn: alpn.to_vec(),
+        }),
+        "http" => Ok(NetEndpoint::Tcp { host, port }),
+        scheme => bail!(
+            "OAuth 2.0 URL `{url}` has unsupported scheme `{scheme}` (expected `http` or `https`)"
+        ),
+    }
+}
+
+/// Sends `request` to `endpoint`, then reads the answer up to the end of
+/// its first line, [`STATUS_LINE_MAX`] bytes at most, or its end.
+async fn status_line<V: NetIo>(
+    io: Io<V>,
+    endpoint: NetEndpoint,
+    request: String,
+) -> Result<Vec<u8>, NetError> {
+    let handle = io.connect(endpoint, NetProfile::default()).await?;
+    io.write(handle, &[request.as_bytes()]).await?;
+
+    let answer = io
+        .read_until(handle, |view| {
+            let data = view.data();
+            let line = data.windows(2).any(|w| w == b"\r\n");
+            let full = line || data.len() >= STATUS_LINE_MAX || view.eof();
+            full.then(|| data.to_vec())
+        })
+        .await;
+
+    let _ = io.close(handle).await;
+    answer
 }
 
 /// The TLS of the endpoints as configured, `null` where the build's
 /// default answers.
-fn tls_check(tls: &Tls) -> AccountCheckTls {
+fn tls_check(tls: &TlsConfig) -> AccountCheckTls {
     let provider = tls.provider.as_ref().map(|provider| match provider {
-        TlsProvider::Rustls => "rustls",
-        TlsProvider::NativeTls => "native-tls",
+        TlsProviderConfig::Rustls => "rustls",
+        TlsProviderConfig::NativeTls => "native-tls",
     });
 
     let crypto = tls.rustls.crypto.as_ref().map(|crypto| match crypto {
-        RustlsCrypto::Aws => "aws",
-        RustlsCrypto::Ring => "ring",
+        RustlsCryptoConfig::Aws => "aws",
+        RustlsCryptoConfig::Ring => "ring",
     });
 
     AccountCheckTls {
         provider: provider.map(String::from),
         crypto: crypto.map(String::from),
-        cert: tls.server.as_ref().map(|s| s.cert.display().to_string()),
+        cert: tls.cert.as_ref().map(|cert| cert.display().to_string()),
         client_cert: tls.client.as_ref().map(|c| c.cert.display().to_string()),
     }
 }
@@ -467,7 +525,90 @@ impl fmt::Display for AccountCheckTls {
 
 #[cfg(test)]
 mod tests {
-    use crate::account::check::{AccountCheckEvent, AccountCheckTls};
+    use std::io::Write;
+
+    use pimalaya_config::toml::TomlConfig;
+    use tempfile::NamedTempFile;
+    use url::Url;
+
+    use crate::{
+        account::{
+            Account,
+            check::{AccountCheckEvent, AccountCheckTls, endpoints, head_request, status_code},
+        },
+        config::Config,
+    };
+
+    /// The account `test` of the configuration `toml`.
+    fn account(toml: &str) -> Account {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(toml.as_bytes()).unwrap();
+
+        let mut config = Config::load(&[file.path().to_path_buf()]).unwrap();
+        let (name, config) = config.take_named_account("test").unwrap();
+        Account::new(name, config).unwrap()
+    }
+
+    /// The probe sends the target with its query and the host with its
+    /// port, no credential, and asks the connection closed.
+    #[test]
+    fn the_probe_is_a_bare_head_of_the_target() {
+        let url = Url::parse("http://127.0.0.1:8080/token?tenant=x").unwrap();
+        let head =
+            "HEAD /token?tenant=x HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nConnection: close\r\n\r\n";
+        assert_eq!(head_request(&url), head);
+
+        let url = Url::parse("https://login.example.com/authorize").unwrap();
+        let head =
+            "HEAD /authorize HTTP/1.1\r\nHost: login.example.com\r\nConnection: close\r\n\r\n";
+        assert_eq!(head_request(&url), head);
+    }
+
+    /// Any HTTP status reaches the endpoint, a refusal included.
+    #[test]
+    fn any_http_status_line_reaches_the_endpoint() {
+        let answer = b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(status_code(answer).as_deref(), Some("405"));
+        assert_eq!(status_code(b"HTTP/2 200").as_deref(), Some("200"));
+        assert_eq!(status_code(b"HTTP/1.0 503 \r\n").as_deref(), Some("503"));
+    }
+
+    /// A server answering something else than HTTP is not reached.
+    #[test]
+    fn an_answer_that_is_no_http_is_no_status_line() {
+        assert_eq!(status_code(b"SSH-2.0-OpenSSH_9.9\r\n"), None);
+        assert_eq!(status_code(b""), None);
+        assert_eq!(status_code(b"HTTP/1.1 OK\r\n"), None);
+    }
+
+    /// A device account checks its device authorization and token
+    /// endpoints, the former needed even when left out, never the
+    /// authorization endpoint of the code grant.
+    #[test]
+    fn a_device_account_checks_its_device_and_token_endpoints() {
+        let account = account(
+            r#"
+[accounts.test]
+client-id = "c"
+grant = "device"
+endpoints.authorization = "http://127.0.0.1:1/authorize"
+endpoints.token = "http://127.0.0.1:1/token"
+storage.read.command = ["cat", "token.json"]
+storage.write.command = ["tee", "token.json"]
+"#,
+        );
+
+        let token = Url::parse("http://127.0.0.1:1/token").unwrap();
+        let rows = endpoints(&account);
+        assert_eq!(
+            rows,
+            [
+                ("endpoints.device-authorization", None, true),
+                ("endpoints.token", Some(&token), true),
+                ("endpoints.revocation", None, false),
+            ]
+        );
+    }
 
     /// An event prints as one sentence naming what was checked, its error
     /// defused, the last one followed by a blank line.

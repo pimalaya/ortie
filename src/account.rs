@@ -14,26 +14,37 @@ pub mod show;
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::Write,
     net::TcpListener,
     path::PathBuf,
-    process::{Output, Stdio},
+    process::{Command, Output, Stdio},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Subcommand;
+use io_free::run::Run;
+use io_net::connect::NetProfile;
+use io_net_std::view::NetView;
 use log::debug;
 use pimalaya_cli::printer::Printer;
-use pimalaya_config::{command::CommandConfig, secret::Secret};
-use pimalaya_stream::tls::Tls;
+use pimalaya_config::{
+    command::CommandConfig,
+    net::{TlsConfig, view::profile_view},
+    secret::{Secret, SecretResolver},
+};
+use secrecy::SecretString;
 use url::{Host, Url};
 
-use io_oauth::rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams;
+use io_oauth::{
+    client::Oauth20Session, rfc6749::issue_access_token::Oauth20AccessTokenSuccessParams,
+};
 
 use crate::{
     account::{check::AccountCheckCommand, list::AccountListCommand, show::AccountShowCommand},
+    app::{App, NET_TIMEOUT},
     auth::get::is_loopback_redirect,
     cli::Session,
     config::{
@@ -90,12 +101,18 @@ pub struct Account {
     pub client_certificate: Option<PathBuf>,
     /// OAuth 2.0 grant flow run by the auth commands.
     pub grant: GrantConfig,
-    /// TLS provider used for the HTTPS connections.
-    pub tls: Tls,
+    /// The `tls` table, which `account check` reports.
+    pub tls: TlsConfig,
+    /// ALPN identifiers offered during the TLS handshake, none when
+    /// empty.
+    pub alpn: Vec<String>,
+    /// The network settings the exchanges run with, projected from the
+    /// `tls` table, the proxy coming from the environment.
+    pub net: Arc<NetView>,
     /// OAuth 2.0 scopes requested for the access token.
     pub scopes: Vec<String>,
     /// The RFC 8707 resource indicators the token is meant for.
-    pub resources: Vec<Url>,
+    pub resources: Vec<String>,
     /// PKCE posture of the authorization code grant.
     pub pkce: PkceConfig,
     /// Extra parameters forwarded verbatim to the authorization request
@@ -122,8 +139,9 @@ pub struct Account {
 }
 
 impl Account {
-    /// Flattens the configuration `cfg` of the account `name`.
-    pub fn new(name: String, cfg: AccountConfig) -> Self {
+    /// Flattens the configuration `cfg` of the account `name`, projecting
+    /// its `tls` table onto the network settings.
+    pub fn new(name: String, cfg: AccountConfig) -> Result<Self> {
         let AccountConfig {
             client_id,
             client_secret,
@@ -155,14 +173,18 @@ impl Account {
             write: StorageConfig { command: write_cmd },
         } = storage;
 
-        Self {
+        let net = Arc::new(net_view(&tls)?);
+
+        Ok(Self {
             name,
             client_id,
             client_secret,
             client_key,
             client_certificate,
             grant,
-            tls: tls.into_tls(alpn),
+            tls,
+            alpn,
+            net,
             scopes,
             resources,
             pkce,
@@ -176,7 +198,27 @@ impl Account {
             read_storage_command: read_cmd,
             write_storage_command: write_cmd,
             token: None,
-        }
+        })
+    }
+
+    /// The OAuth session of the client at `token_endpoint`, with no secret
+    /// yet, offering the account's ALPN identifiers, none when it names
+    /// none.
+    pub fn oauth_session(&self, token_endpoint: Url) -> Oauth20Session {
+        let mut session = Oauth20Session::new(token_endpoint, self.client_id.as_str());
+        session.http.alpn = self.alpn.clone();
+        session
+    }
+
+    /// Resolves the client secret on `app`, running its command when it
+    /// is one.
+    pub fn client_secret(&self, app: &mut App<'_>) -> Result<Option<SecretString>> {
+        let Some(secret) = &self.client_secret else {
+            return Ok(None);
+        };
+
+        let secret = app.run(|io| secret.resolve(io))?;
+        Ok(Some(secret))
     }
 
     /// Resolves the redirection URI, binding an ephemeral port for
@@ -217,9 +259,7 @@ impl Account {
     pub fn read_storage(&self) -> Result<Oauth20AccessTokenSuccessParams> {
         debug!("reading access token from storage");
 
-        let output = self
-            .read_storage_command
-            .to_command()
+        let output = process(&self.read_storage_command)
             .output()
             .context("Spawn command to read OAuth 2.0 access token")?;
 
@@ -260,9 +300,7 @@ impl Account {
 
         let json = String::try_from(&res)?.into_bytes();
 
-        let mut child = self
-            .write_storage_command
-            .to_command()
+        let mut child = process(&self.write_storage_command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -343,12 +381,36 @@ fn failure_reason(command: &CommandConfig, output: &Output) -> String {
 
     match stderr.trim() {
         "" => {
-            let command = command.to_command();
-            let program = command.get_program().to_string_lossy();
+            let argv = command.argv();
+            let program = argv.first().map(String::as_str).unwrap_or_default();
             format!("{program} failed with {}", output.status)
         }
         err => err.to_owned(),
     }
+}
+
+/// The process running the storage `command`, its program then its
+/// arguments.
+fn process(command: &CommandConfig) -> Command {
+    let mut argv = command.argv().into_iter();
+    let mut process = Command::new(argv.next().unwrap_or_default());
+    process.args(argv);
+    process
+}
+
+/// The network settings of the account's `tls` table: one profile, the
+/// proxy of the environment, and each socket operation bounded by
+/// [`NET_TIMEOUT`].
+fn net_view(tls: &TlsConfig) -> Result<NetView> {
+    let profile = profile_view(tls, None, &SecretResolver::new())?;
+
+    Ok(NetView {
+        profiles: BTreeMap::from([(NetProfile::default(), profile)]),
+        connect_timeout: Some(NET_TIMEOUT),
+        read_timeout: Some(NET_TIMEOUT),
+        write_timeout: Some(NET_TIMEOUT),
+        ..NetView::default()
+    })
 }
 
 /// Current Unix epoch seconds, stamped as the local token issuance time.
@@ -361,12 +423,37 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::{
+        os::unix::process::ExitStatusExt,
+        process::{ExitStatus, Output},
+    };
+
+    #[cfg(unix)]
+    use pimalaya_config::command::CommandConfig;
+    use pimalaya_config::net::TlsConfig;
     use url::Url;
 
-    use crate::account::{loopback_port, with_bound_port};
+    #[cfg(unix)]
+    use crate::account::failure_reason;
+    use crate::{
+        account::{loopback_port, net_view, with_bound_port},
+        app::NET_TIMEOUT,
+    };
 
     fn url(uri: &str) -> Url {
         uri.parse().unwrap()
+    }
+
+    /// A server silent at any point, in its TLS handshake included, fails
+    /// the exchange after [`NET_TIMEOUT`].
+    #[test]
+    fn a_view_bounds_each_socket_operation_by_the_timeout() {
+        let view = net_view(&TlsConfig::default()).unwrap();
+
+        assert_eq!(view.connect_timeout, Some(NET_TIMEOUT));
+        assert_eq!(view.read_timeout, Some(NET_TIMEOUT));
+        assert_eq!(view.write_timeout, Some(NET_TIMEOUT));
     }
 
     #[test]
@@ -399,5 +486,29 @@ mod tests {
     fn a_named_port_leaves_the_redirection_as_it_is() {
         let uri = url("http://127.0.0.1:8080/cb");
         assert_eq!(with_bound_port(&uri, 8080, 8080).unwrap(), uri);
+    }
+
+    /// A storage command echoing the token it was handed before it fails
+    /// is reported by its program and exit status, never by that echo;
+    /// what it wrote on stderr is reported instead when there is some.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_storage_command_never_reports_its_stdout() {
+        let command = CommandConfig::Argv {
+            program: String::from("tee"),
+            args: vec![String::from("token.json")],
+        };
+        let mut output = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: b"{\"access_token\":\"at-fresh\"}".to_vec(),
+            stderr: Vec::new(),
+        };
+
+        let reason = failure_reason(&command, &output);
+        assert_eq!(reason, "tee failed with exit status: 1");
+
+        output.stderr = b"  tee: token.json: Permission denied\n".to_vec();
+        let reason = failure_reason(&command, &output);
+        assert_eq!(reason, "tee: token.json: Permission denied");
     }
 }

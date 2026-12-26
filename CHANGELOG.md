@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Changed `resources` to take the bare hostname of an IMAP or SMTP server (`imap.fastmail.com`), which Fastmail asks for, and to send every entry as written, where a URL gained a trailing slash. A mistyped one is refused by the server (`invalid_target`), no longer when the configuration loads.
+
+- Changed every network exchange, the configuration loading and the secret commands to run on one io-free catalogue (src/app.rs) over the std host of each domain (io-net-std, io-env-std, io-fs-std, io-process-std, io-time-std), in place of pimalaya-stream and io-oauth's removed std client. Commands and configuration keys are unchanged; the `tls` table is now pimalaya-config's own, with the same keys.
+
+- Changed a device wait (`auth get` on the device grant in a terminal, `auth resume <DEVICE_CODE>`) to go on polling after a network failure, the interval doubling up to one minute, until the device code expires (RFC 8628 section 3.5), where it failed at the first one. A refusal still ends it at once. This is io-oauth's device wait.
+
+- Changed `alpn` to reach native-tls as well, which now offers the configured identifiers where it ignored them.
+
+- Changed the requests' `Host` header to leave out the scheme's default port, as io-http writes it.
+
+- Changed the errors of a network exchange to read as their chain, one level per message, the causes in `sources`.
+
+- Changed the minimum Rust version to 1.92 (from 1.89), the one io-net-std declares.
+
+- Changed a connect and each write to wait one minute at most, where they waited as long as the system let them (over two minutes on Linux for a connect).
+
+### Fixed
+
+- Fixed `--log-file` following a symbolic link to an existing file: any link is refused, as its help says.
+
+- Fixed the username and the password of a proxy URL being sent percent-encoded, so `al%40ice` now authenticates as `al@ice`, and `http://proxy:80` reaching port 8080 where it names port 80.
+
+### Security
+
+- Fixed a proxy variable of the environment naming an `https://` proxy being reached as a plain HTTP proxy, its `Proxy-Authorization` sent in clear: Ortie speaks no TLS to a proxy, so the exchange now fails (exit 1). A proxy speaking plain HTTP is named `http://`.
+
+- Fixed a first proxy variable (`all_proxy` before `https_proxy`, lowercase before uppercase) that is no proxy URL, `socks4://` included, being skipped for the next one and finally for a direct connection: the exchange now fails naming the variable.
+
+- Fixed proxy credentials that could never authenticate being sent anyway, a SOCKS5 username without a password sending an empty one: they are now refused before connecting.
+
 ## [3.1.0] - 2026-11-28
 
 ### Added

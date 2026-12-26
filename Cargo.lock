@@ -212,6 +212,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "concurrent-queue"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -247,6 +256,12 @@ checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crypto-bigint"
@@ -344,7 +359,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -390,12 +405,6 @@ dependencies = [
  "env_filter",
  "log",
 ]
-
-[[package]]
-name = "equivalent"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "errno"
@@ -450,6 +459,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
+name = "gethostname"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
+dependencies = [
+ "rustix",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -472,16 +491,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "hashbrown"
-version = "0.17.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
 name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+
+[[package]]
+name = "hermit-abi"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hmac"
@@ -525,63 +544,166 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfdf4f5d937a025381f5ab13624b1c5f51414bfe5c9885663226eae8d6d39560"
 
 [[package]]
-name = "indexmap"
-version = "2.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+name = "io-env"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-env?branch=master#f859d7741185ac2d403f36c936294f2a81d0e8c5"
 dependencies = [
- "equivalent",
- "hashbrown",
+ "io-free",
+]
+
+[[package]]
+name = "io-env-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-env-std?branch=master#098abb6ec142eeb44a99fd7c859b404645de5ce7"
+dependencies = [
+ "gethostname",
+ "io-env",
+ "io-free",
+ "log",
+]
+
+[[package]]
+name = "io-free"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-free?branch=master#2b6c38eac2506d8989aca6d1cd994dd6986d8a8b"
+
+[[package]]
+name = "io-fs"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-fs?branch=master#0914e7f04308b30b198b960cbe779a07e04a11f6"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-fs-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-fs-std?branch=master#6ba4e28d7817bb63ae174a7f491842369228e9b2"
+dependencies = [
+ "io-free",
+ "io-fs",
+ "log",
+ "same-file",
 ]
 
 [[package]]
 name = "io-http"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80214cd8fd62f9ce721483416c1f4cf1b924c2a11f6fd9151f0d3dfa627856ed"
+source = "git+https://github.com/pimalaya/io-http?branch=master#b6b702f1a53b66e440de0eeefafd3e18730e1393"
 dependencies = [
- "anyhow",
  "base64-codec",
  "httparse",
+ "io-free",
+ "io-net",
  "log",
- "pimalaya-stream",
+ "memchr",
  "secrecy",
- "thiserror",
  "url",
+]
+
+[[package]]
+name = "io-net"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-net?branch=master#0f97a92d90a4729e8025904fd48b141738e3d796"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-net-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-net-std?branch=master#c5685483c50636bd4a37131c34c0885b9bdf27cc"
+dependencies = [
+ "io-env",
+ "io-free",
+ "io-http",
+ "io-net",
+ "io-socks",
+ "io-time-std",
+ "log",
+ "native-tls",
+ "polling",
+ "rustls",
+ "rustls-platform-verifier",
+ "secrecy",
+ "socket2",
+ "uds_windows",
+]
+
+[[package]]
+name = "io-notify"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-notify?branch=master#6e04360a39a0763474eab7b7593101c551fee283"
+dependencies = [
+ "io-free",
 ]
 
 [[package]]
 name = "io-oauth"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d011668b36e4e6380b4cc24edc82e1c683712e3aa0e7368f61fec8ec47e360f"
+source = "git+https://github.com/pimalaya/io-oauth?branch=master#a98c26e57f110db20dfa3d4a086fd4c9657d86d6"
 dependencies = [
- "anyhow",
  "base64-codec",
  "getrandom 0.4.3",
+ "io-free",
  "io-http",
+ "io-net",
+ "io-time",
  "log",
- "pimalaya-stream",
  "rsa",
  "secrecy",
  "serde",
  "serde_json",
  "sha1",
  "sha2",
- "thiserror",
  "url",
 ]
 
 [[package]]
-name = "io-proxy"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08d43e8139aa88f8248928a607a60767b93fc4bebf1e1d36ce761554b7397b3c"
+name = "io-process"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-process?branch=master#dbc34201377abd064efc709e77babca92f5df197"
 dependencies = [
- "base64-codec",
+ "io-free",
+]
+
+[[package]]
+name = "io-process-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-process-std?branch=master#e5149623aaeeb4869d0b2f3d03f2092e01845aa3"
+dependencies = [
+ "io-free",
+ "io-process",
+ "log",
+]
+
+[[package]]
+name = "io-socks"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-socks?branch=master#f65fba6bf5606c9caa6a8d976b03bf32a38acd27"
+dependencies = [
+ "io-free",
+ "io-net",
  "log",
  "secrecy",
- "thiserror",
+]
+
+[[package]]
+name = "io-time"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-time?branch=master#d8c82562506af158540662bf785f60129a9ef510"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-time-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-time-std?branch=master#75d5a25a0e49f9edcd1df56af726fb0039af4a53"
+dependencies = [
+ "io-free",
+ "io-time",
+ "log",
 ]
 
 [[package]]
@@ -639,7 +761,7 @@ dependencies = [
  "simd_cesu8",
  "thiserror",
  "walkdir",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -852,12 +974,20 @@ dependencies = [
  "base64-codec",
  "clap",
  "idna_adapter",
+ "io-env-std",
+ "io-free",
+ "io-fs",
+ "io-fs-std",
+ "io-http",
+ "io-net",
+ "io-net-std",
  "io-oauth",
+ "io-process-std",
+ "io-time-std",
  "jiff",
  "log",
  "pimalaya-cli",
  "pimalaya-config",
- "pimalaya-stream",
  "schemars",
  "secrecy",
  "serde",
@@ -884,9 +1014,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pimalaya-cli"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8451b5a986c8e4e222440ee378344568805eaee4265450d02caedd07cd89e251"
+checksum = "63165905335de3f0bfaa3d47e9101bcd562e55722a51c5a4bfff0a560f7d135a"
 dependencies = [
  "anyhow",
  "base64-codec",
@@ -911,35 +1041,25 @@ dependencies = [
 [[package]]
 name = "pimalaya-config"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea8b9f87d962153c8bad8433f22444a8bbcddd8d2a3881a12be7789e90114956"
+source = "git+https://github.com/pimalaya/config?branch=master#b0a9491c335bf792307b24f7a14df9c879bc5878"
 dependencies = [
- "anyhow",
- "dirs",
+ "io-env",
+ "io-free",
+ "io-fs",
+ "io-net-std",
+ "io-notify",
+ "io-process",
  "log",
  "secrecy",
  "serde",
- "shellexpand",
- "thiserror",
  "toml",
 ]
 
 [[package]]
-name = "pimalaya-stream"
-version = "0.4.1"
+name = "pin-project-lite"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "696292f67a3d82d113a279435d4cf6088c5cf2632e166662f28b91268d959e4a"
-dependencies = [
- "anyhow",
- "io-proxy",
- "log",
- "native-tls",
- "rustls",
- "rustls-platform-verifier",
- "secrecy",
- "uds_windows",
- "url",
-]
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"
@@ -966,6 +1086,20 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "polling"
+version = "3.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ef68681b8567f8908e84dbaf3e0ca8d6200671d9c4b6b791b6ced20341465bb"
+dependencies = [
+ "cfg-if",
+ "concurrent-queue",
+ "hermit-abi",
+ "pin-project-lite",
+ "rustix",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "portable-atomic"
@@ -1335,9 +1469,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -1438,6 +1572,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "socket2"
+version = "0.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "spki"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1520,12 +1664,10 @@ version = "1.2.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5426cb1b964690d913f6c5c1a1ae0b42f428ec506bb4d452876d7a209c9bca3b"
 dependencies = [
- "indexmap",
  "serde_core",
  "serde_spanned",
  "toml_datetime",
  "toml_parser",
- "toml_writer",
  "winnow",
 ]
 
@@ -1546,12 +1688,6 @@ checksum = "e6769c452d71ba30696c6b37770c439a9cc9110f47f7d5cdbeda79840ef5ea31"
 dependencies = [
  "winnow",
 ]
-
-[[package]]
-name = "toml_writer"
-version = "1.2.0+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "typenum"
@@ -1663,6 +1799,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1677,7 +1819,16 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]

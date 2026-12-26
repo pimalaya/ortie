@@ -6,23 +6,49 @@
 //! skipping a request that does not echo the state, then exchanges the
 //! code against a mock token endpoint.
 
-mod common;
-
 use std::{
-    io::{Read, Write},
+    fs,
+    io::{BufReader, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Output, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
-use serde_json::Value;
+use serde_json::{Value, from_slice, from_str};
 use tempfile::TempDir;
-use url::Url;
+use url::{Url, form_urlencoded};
 
-use crate::common::*;
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, its stdin closed.
+fn ortie(config: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap()
+}
 
 /// Starts a mock token endpoint answering every POST with a token,
 /// keeping each form body.
@@ -104,9 +130,48 @@ fn query(uri: &Url, key: &str) -> String {
 
 /// The value of `key` in a form body.
 fn form(body: &str, key: &str) -> Option<String> {
-    url::form_urlencoded::parse(body.as_bytes())
+    form_urlencoded::parse(body.as_bytes())
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.into_owned())
+}
+
+/// Each value `pairs` gives the parameter `resource`.
+fn resources(pairs: form_urlencoded::Parse) -> Vec<String> {
+    pairs
+        .filter(|(key, _)| key == "resource")
+        .map(|(_, value)| value.into_owned())
+        .collect()
+}
+
+#[test]
+fn a_flow_asks_for_its_resources_as_written() {
+    let dir = TempDir::new().unwrap();
+    let (addr, bodies) = start_mock();
+    let expected = ["https://caldav.example.com", "imap.example.com"];
+    let lines = format!("resources = {expected:?}");
+    let (config, _) = write_code_config(dir.path(), addr, &lines);
+
+    let output = ortie(&config, &["--json", "auth", "get"]);
+    assert!(output.status.success(), "{output:?}");
+    let handoff: Value = from_slice(&output.stdout).unwrap();
+    let uri = Url::parse(handoff["authorizationUri"].as_str().unwrap()).unwrap();
+    assert_eq!(resources(uri.query_pairs()), expected, "{uri}");
+
+    let state = handoff["state"].as_str().unwrap();
+    let redirect_uri = handoff["redirectUri"].as_str().unwrap();
+    let args = [
+        "auth",
+        "resume",
+        &format!("{redirect_uri}?code=c&state={state}"),
+        &format!("--state={state}"),
+        &format!("--pkce={}", handoff["pkceCodeVerifier"].as_str().unwrap()),
+        &format!("--redirect-uri={redirect_uri}"),
+    ];
+    let output = ortie(&config, &args);
+    assert!(output.status.success(), "{output:?}");
+    let bodies = bodies.lock().unwrap();
+    let body = form_urlencoded::parse(bodies[0].as_bytes());
+    assert_eq!(resources(body), expected, "{}", bodies[0]);
 }
 
 #[test]
@@ -118,7 +183,7 @@ fn a_handed_off_flow_carries_its_redirect_uri() {
     let output = ortie(&config, &["--json", "auth", "get"]);
     assert!(output.status.success(), "{output:?}");
 
-    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let json: Value = from_slice(&output.stdout).unwrap();
     let uri = Url::parse(json["authorizationUri"].as_str().unwrap()).unwrap();
     assert_eq!(json["redirectUri"], query(&uri, "redirect_uri"), "{json}");
     assert!(json.get("interactive").is_none(), "{json}");
@@ -143,7 +208,7 @@ fn a_handed_off_flow_is_listened_for_and_stored() {
     let output = ortie(&config, &["--json", "auth", "get"]);
     assert!(output.status.success(), "{output:?}");
 
-    let handoff: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let handoff: Value = from_slice(&output.stdout).unwrap();
     let state = handoff["state"].as_str().unwrap().to_owned();
     let verifier = handoff["pkceCodeVerifier"].as_str().unwrap().to_owned();
     let redirect_uri = handoff["redirectUri"].as_str().unwrap().to_owned();
@@ -201,7 +266,7 @@ fn a_handed_off_flow_is_listened_for_and_stored() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.starts_with(r#"{"account":"code","#), "{stdout}");
-    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let receipt: Value = from_slice(&output.stdout).unwrap();
     assert_eq!(receipt["expiresIn"], 3600, "{receipt}");
 
     let bodies = bodies.lock().unwrap();
@@ -210,7 +275,7 @@ fn a_handed_off_flow_is_listened_for_and_stored() {
     assert_eq!(form(&bodies[0], "redirect_uri"), Some(redirect_uri));
     assert_eq!(form(&bodies[0], "code_verifier"), Some(verifier));
 
-    assert!(std::fs::read_to_string(token).unwrap().contains("at-test"));
+    assert!(fs::read_to_string(token).unwrap().contains("at-test"));
 }
 
 #[test]
@@ -257,7 +322,7 @@ fn an_https_loopback_redirect_is_not_listened_for() {
 }
 
 /// Runs the binary over `config` with `args`, `input` on its stdin.
-fn ortie_fed(config: &Path, args: &[&str], input: &[u8]) -> std::process::Child {
+fn ortie_fed(config: &Path, args: &[&str], input: &[u8]) -> Child {
     let mut child = Command::new(env!("CARGO_BIN_EXE_ortie"))
         .arg("-c")
         .arg(config)
@@ -284,7 +349,7 @@ fn a_handoff_on_stdin_is_listened_for_and_stored() {
     let output = ortie(&config, &["--json", "auth", "get"]);
     assert!(output.status.success(), "{output:?}");
 
-    let handoff: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let handoff: Value = from_slice(&output.stdout).unwrap();
     let state = handoff["state"].as_str().unwrap().to_owned();
     let verifier = handoff["pkceCodeVerifier"].as_str().unwrap().to_owned();
     let redirect_uri = handoff["redirectUri"].as_str().unwrap().to_owned();
@@ -323,7 +388,7 @@ fn a_handoff_on_stdin_is_listened_for_and_stored() {
     assert_eq!(form(&bodies[0], "redirect_uri"), Some(redirect_uri));
     assert_eq!(form(&bodies[0], "code_verifier"), Some(verifier));
 
-    assert!(std::fs::read_to_string(token).unwrap().contains("at-test"));
+    assert!(fs::read_to_string(token).unwrap().contains("at-test"));
 }
 
 /// The handoff `auth resume --handoff` reads, from stdin or a file, gives
@@ -337,7 +402,7 @@ fn a_handoff_on_stdin_is_resumed() {
     let (config, _) = write_code_config(dir.path(), addr, "");
 
     let output = ortie(&config, &["--json", "auth", "get"]);
-    let handoff: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let handoff: Value = from_slice(&output.stdout).unwrap();
     let state = handoff["state"].as_str().unwrap().to_owned();
     let verifier = handoff["pkceCodeVerifier"].as_str().unwrap().to_owned();
     let redirect_uri = handoff["redirectUri"].as_str().unwrap().to_owned();
@@ -349,14 +414,14 @@ fn a_handoff_on_stdin_is_resumed() {
         &output.stdout,
     );
     let refused = resume.wait_with_output().unwrap();
-    let failure: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let failure: Value = from_slice(&refused.stdout).unwrap();
     assert_eq!(failure["code"], "state-mismatch", "{failure}");
 
     let mut older = handoff.clone();
     older["interactive"] = Value::Bool(false);
     let redirected = format!("{redirect_uri}?code=the-code&state={state}");
     let flow = dir.path().join("flow.json");
-    std::fs::write(&flow, older.to_string()).unwrap();
+    fs::write(&flow, older.to_string()).unwrap();
     let flow = flow.to_str().unwrap();
     let output = ortie(&config, &["auth", "resume", "--handoff", flow, &redirected]);
     assert!(output.status.success(), "{output:?}");
@@ -399,9 +464,7 @@ fn a_repl_handoff_on_stdin_is_coded_stdin_taken() {
     let output = repl.wait_with_output().unwrap();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut lines = stdout
-        .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let mut lines = stdout.lines().map(|l| from_str::<Value>(l).unwrap());
     let failure = lines.next().unwrap();
     assert_eq!(failure["code"], "stdin-taken", "{stdout}");
     let error = failure["error"].as_str().unwrap();
@@ -435,7 +498,7 @@ fn an_interrupted_interactive_wait_prints_the_resume() {
         .spawn()
         .unwrap();
 
-    let mut stdout = std::io::BufReader::new(script.stdout.take().unwrap());
+    let mut stdout = BufReader::new(script.stdout.take().unwrap());
     let mut printed = String::new();
 
     while !printed.contains("Wait for redirection") {
@@ -447,7 +510,7 @@ fn an_interrupted_interactive_wait_prints_the_resume() {
 
     let pid = script.id();
     let children = format!("/proc/{pid}/task/{pid}/children");
-    let ortie = std::fs::read_to_string(children).unwrap();
+    let ortie = fs::read_to_string(children).unwrap();
     let ortie = ortie.split_whitespace().next().unwrap().to_owned();
     let killed = Command::new("kill")
         .args(["-INT", &ortie])
@@ -494,7 +557,7 @@ fn an_interrupted_repl_wait_ends_the_session() {
     let mut stdin = script.stdin.take().unwrap();
     stdin.write_all(b"auth get\n").unwrap();
 
-    let mut stdout = std::io::BufReader::new(script.stdout.take().unwrap());
+    let mut stdout = BufReader::new(script.stdout.take().unwrap());
     let mut printed = String::new();
 
     while !printed.contains("Wait for redirection") {
@@ -505,7 +568,7 @@ fn an_interrupted_repl_wait_ends_the_session() {
 
     let pid = script.id();
     let children = format!("/proc/{pid}/task/{pid}/children");
-    let ortie = std::fs::read_to_string(children).unwrap();
+    let ortie = fs::read_to_string(children).unwrap();
     let ortie = ortie.split_whitespace().next().unwrap().to_owned();
     let killed = Command::new("kill")
         .args(["-INT", &ortie])
@@ -554,7 +617,7 @@ fn without_the_handoff_flag_an_open_stdin_is_left_alone() {
     drop(stdin);
 
     assert!(status.success(), "{status:?}");
-    assert!(std::fs::read_to_string(token).unwrap().contains("at-test"));
+    assert!(fs::read_to_string(token).unwrap().contains("at-test"));
 }
 
 /// A listen given no redirection to bind exits 2 coded `usage-invalid`,
@@ -597,7 +660,7 @@ fn a_redirection_the_config_lacks_or_cannot_listen_on_is_refused() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(output.status.code(), Some(*status), "{extra}: {stdout}");
 
-        let failure: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let failure: Value = from_slice(&output.stdout).unwrap();
         assert_eq!(failure["code"], *code, "{extra}: {failure}");
         assert_eq!(failure["error"], *message, "{extra}: {failure}");
     }
@@ -618,7 +681,7 @@ fn a_command_line_refused_after_parsing_exits_2_coded() {
     let output = ortie(&config, &args);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(2), "{stdout}");
-    let failure: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let failure: Value = from_slice(&output.stdout).unwrap();
     assert_eq!(failure["code"], "usage-invalid", "{failure}");
     let message = "The --handoff flag is only valid for the authorization-code grant";
     assert_eq!(failure["error"], message, "{failure}");
@@ -680,7 +743,7 @@ fn a_command_line_the_grant_refuses_exits_2_coded() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stdout}");
 
-        let failure: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let failure: Value = from_slice(&output.stdout).unwrap();
         assert_eq!(failure["code"], "usage-invalid", "{args:?}: {failure}");
         assert_eq!(failure["error"], *message, "{args:?}: {failure}");
     }

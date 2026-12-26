@@ -9,7 +9,8 @@ use std::io::{IsTerminal, stdout};
 use anyhow::Result;
 use clap::Parser;
 use io_oauth::{
-    client::await_redirect, rfc6749::state::Oauth20State, rfc7636::pkce::Oauth20PkceCodeVerifier,
+    client::redirect::oauth20_redirect_await, rfc6749::state::Oauth20State,
+    rfc7636::pkce::Oauth20PkceCodeVerifier,
 };
 use log::debug;
 use pimalaya_cli::printer::Printer;
@@ -122,7 +123,7 @@ impl AuthListenCommand {
             println!("Wait for redirection on {redirect_uri}…");
         }
 
-        let redirected_uri = await_redirect(&redirect_uri, self.state.as_ref())?;
+        let redirected_uri = oauth20_redirect_await(&redirect_uri, self.state.as_ref())?;
 
         let cmd = AuthResumeCommand {
             input: redirected_uri.to_string(),

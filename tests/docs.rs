@@ -3,14 +3,43 @@
 //! The command line the README shows under its description, run against
 //! a stored token, prints the JSON the README shows after it (readme-006).
 
-mod common;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
 
-use std::fs;
-
-use serde_json::Value;
+use serde_json::{Value, from_slice, from_str};
 use tempfile::TempDir;
 
-use crate::common::*;
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, its stdin closed.
+fn ortie(config: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap()
+}
 
 /// The token the README's block inspects, issued at 2026-11-21T08:00:00Z
 /// for an hour.
@@ -42,7 +71,7 @@ fn the_readme_header_block_prints_what_it_shows() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}");
 
-    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let shown: Value = serde_json::from_str(shown).unwrap();
+    let printed: Value = from_slice(&out.stdout).unwrap();
+    let shown: Value = from_str(shown).unwrap();
     assert_eq!(printed, shown);
 }

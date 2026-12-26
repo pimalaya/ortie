@@ -3,16 +3,15 @@
 //! The `token refresh` subcommand, making the stored access token fresh
 //! again, and the per-grant decision of how that is done.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Error, Result};
 use clap::Parser;
+use io_http::coroutine::HttpSendError;
 use log::info;
 use pimalaya_cli::printer::Printer;
 use secrecy::{ExposeSecret, SecretBox};
 
-use pimalaya_config::secret::Secret;
-
 use io_oauth::{
-    client::Oauth20ClientStd,
+    client::{Oauth20Run, error::Oauth20ClientError},
     rfc6749::{
         issue_access_token::{Oauth20AccessTokenErrorCode, Oauth20AccessTokenSuccessParams},
         refresh_access_token::Oauth20AccessTokenRefreshParams,
@@ -21,6 +20,7 @@ use io_oauth::{
 
 use crate::{
     account::Account,
+    app::App,
     auth::get::{client_credentials_error, request_client_credentials_token},
     config::GrantConfig,
     error::{self, ErrorCode},
@@ -121,20 +121,27 @@ impl TokenRefreshCommand {
 
         info!("refreshing access token at {token_endpoint}");
 
-        let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
+        let mut app = App::with_terminal(&account.net);
+
+        let mut session = account.oauth_session(token_endpoint);
+        session.client_secret = account.client_secret(&mut app)?;
+
         let sent = refresh_token.clone();
 
-        let mut client =
-            Oauth20ClientStd::connect(token_endpoint, &account.tls, account.client_id.clone())
-                .context("Refresh access token error")?;
-        client.client_secret = client_secret;
-
-        let res = client.refresh_access_token(Oauth20AccessTokenRefreshParams {
+        let params = Oauth20AccessTokenRefreshParams {
             client_id: account.client_id.clone(),
             client_secret: None,
             refresh_token,
             scopes: account.scopes.iter().map(Into::into).collect(),
-        })?;
+        };
+
+        let res = match app.oauth20_access_token_refresh(&mut session, params) {
+            Ok(res) => res,
+            Err(err) if is_connect_error(&err) => {
+                return Err(Error::from(err).context("Refresh access token error"));
+            }
+            Err(err) => return Err(err.into()),
+        };
 
         match res {
             Ok(mut res) => {
@@ -150,7 +157,7 @@ impl TokenRefreshCommand {
                 )
             }
             Err(res) if res.error == Oauth20AccessTokenErrorCode::InvalidGrant => {
-                if let Some(stored) = rotated_elsewhere(account, &sent) {
+                if let Some(stored) = stored_elsewhere(account, &sent) {
                     return Ok(stored);
                 }
 
@@ -173,20 +180,26 @@ impl TokenRefreshCommand {
     }
 }
 
+/// Whether `err` is a connection that could not be opened, which the
+/// refresh names as its own failure.
+fn is_connect_error(err: &Oauth20ClientError) -> bool {
+    matches!(err.http_send_error(), Some(HttpSendError::Connect(_)))
+}
+
 /// The token another process stored since `sent` was read, when the
 /// storage now holds a refresh token other than `sent`.
 ///
 /// A server refusing `sent` as `invalid_grant` may have rotated it for a
 /// concurrent refresh of the same account, whose result is then taken,
 /// and kept for the session, rather than reported as a lost grant.
-fn rotated_elsewhere(
+fn stored_elsewhere(
     account: &mut Account,
     sent: &SecretBox<str>,
 ) -> Option<Oauth20AccessTokenSuccessParams> {
     let stored = account.read_storage().ok()?;
     let stored_refresh = stored.refresh_token.as_ref().map(|t| t.expose_secret());
 
-    if stored_refresh == Some(sent.expose_secret()) {
+    if !rotated_elsewhere(sent.expose_secret(), stored_refresh) {
         return None;
     }
 
@@ -195,9 +208,19 @@ fn rotated_elsewhere(
     Some(stored)
 }
 
+/// Whether the store, holding the refresh token `stored`, was written by
+/// another process since `sent` was read from it: its refresh token is
+/// another than the one the server refused, or it holds none.
+fn rotated_elsewhere(sent: &str, stored: Option<&str>) -> bool {
+    stored != Some(sent)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::{
+        config::GrantConfig,
+        token::refresh::{RefreshAction, refresh_action, rotated_elsewhere},
+    };
 
     #[test]
     fn client_credentials_kinds_reacquire_even_with_a_stored_refresh_token() {
@@ -229,5 +252,14 @@ mod tests {
             refresh_action(GrantConfig::AuthorizationCode, false),
             RefreshAction::Keep
         );
+    }
+
+    /// A refused refresh token still in the store is a refusal; another
+    /// one, or none, means another process refreshed first.
+    #[test]
+    fn a_store_holding_another_refresh_token_was_rotated_elsewhere() {
+        assert!(!rotated_elsewhere("rt-stale", Some("rt-stale")));
+        assert!(rotated_elsewhere("rt-stale", Some("rt-rotated")));
+        assert!(rotated_elsewhere("rt-stale", None));
     }
 }

@@ -5,9 +5,8 @@
 //! `--agree-data-use`, and refused coded `agreement-missing` before
 //! anything is sent where it can be neither.
 
-mod common;
-
 use std::{
+    fs,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
@@ -19,11 +18,62 @@ use std::{
     thread,
 };
 
-use serde_json::Value;
+use serde_json::{Value, from_slice, from_str};
 use tempfile::TempDir;
 use url::Url;
 
-use crate::common::*;
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, its stdin closed.
+fn ortie(config: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// Runs the built binary against `config`, `input` written to its stdin.
+fn ortie_with_input(config: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// The failure object a `--json` run printed, failing unless it exited
+/// with 1.
+fn json_failure(out: &Output) -> Value {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    from_slice(&out.stdout).unwrap()
+}
 
 /// The client id of Pimalaya's Google Desktop application.
 const PIMALAYA_GOOGLE: &str =
@@ -129,7 +179,7 @@ fn the_flag_agrees_and_the_json_handoff_is_unchanged() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
 
-    let handoff: Value = serde_json::from_str(&stdout).unwrap();
+    let handoff: Value = from_str(&stdout).unwrap();
     let uri = Url::parse(handoff["authorizationUri"].as_str().unwrap()).unwrap();
     assert!(
         uri.query_pairs()
@@ -187,9 +237,7 @@ fn a_repl_line_is_refused_and_the_next_one_runs() {
     let output: Output = ortie_with_input(&config, &["--json", "repl"], input);
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    let mut lines = stdout
-        .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let mut lines = stdout.lines().map(|l| from_str::<Value>(l).unwrap());
     assert_eq!(
         lines.next().unwrap()["code"],
         "agreement-missing",

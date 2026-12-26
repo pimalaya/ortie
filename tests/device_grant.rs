@@ -1,14 +1,15 @@
 //! # Device grant
 //!
-//! End-to-end coverage of the device authorization grant, driving the
-//! real binary against a local mock authorization server.
-
-mod common;
+//! The device authorization grant run in one REPL session, driving the
+//! real binary against a local mock authorization server, which waits on
+//! the owner's question Q3 of the two-level-tests change.
 
 use std::{
+    fs,
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -17,10 +18,42 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::common::*;
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, `input` written to its stdin.
+fn ortie_with_input(config: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
 
 /// Starts a mock authorization server issuing a device code.
 ///
@@ -97,38 +130,6 @@ fn write_device_config(dir: &Path, addr: SocketAddr) -> (PathBuf, PathBuf) {
     write_config(dir, "device", &lines, "")
 }
 
-#[test]
-fn auth_get_json_then_resume_stores_token() {
-    let (addr, polls, _h) = start_mock();
-    let dir = TempDir::new().unwrap();
-    let (config, token) = write_device_config(dir.path(), addr);
-
-    let get = ortie(&config, &["--json", "auth", "get"]);
-    assert!(get.status.success(), "{get:?}");
-    let v: Value = serde_json::from_slice(&get.stdout).unwrap();
-    assert_eq!(v["deviceCode"], "dc-test");
-    assert!(v.get("interactive").is_none(), "{v}");
-    assert_eq!(polls.load(Ordering::SeqCst), 0);
-
-    let resume = ortie(&config, &["auth", "resume", "dc-test"]);
-    assert!(resume.status.success(), "{resume:?}");
-    assert!(polls.load(Ordering::SeqCst) >= 2);
-    assert_eq!(stored(&token)["access_token"], "at-test");
-}
-
-#[test]
-fn auth_get_reports_the_lifetime_and_the_interval_bounded() {
-    let (addr, _, _h) = start_mock_with(r#""expires_in":86400,"interval":0"#, None);
-    let dir = TempDir::new().unwrap();
-    let (config, _) = write_device_config(dir.path(), addr);
-
-    let get = ortie(&config, &["--json", "auth", "get"]);
-    assert!(get.status.success(), "{get:?}");
-    let v: Value = serde_json::from_slice(&get.stdout).unwrap();
-    assert_eq!(v["expiresIn"], 3600, "{v}");
-    assert_eq!(v["interval"], 1, "{v}");
-}
-
 /// The whole grant runs in one REPL session.
 ///
 /// A non-interactive auth get prints the device response and hands off,
@@ -150,57 +151,4 @@ fn repl_auth_get_resume_then_token_show() {
         stdout.contains("at-test"),
         "token show should print the issued token; stdout: {stdout}"
     );
-}
-
-/// Runs `auth resume` on a device code whose every poll the server
-/// refuses with `refusal`, answering the failure object.
-fn resume_refused(refusal: &'static str) -> Value {
-    let (addr, _, _h) = start_mock_with(r#""expires_in":60,"interval":1"#, Some(refusal));
-    let dir = TempDir::new().unwrap();
-    let (config, token) = write_device_config(dir.path(), addr);
-
-    let failure = json_failure(&ortie(&config, &["--json", "auth", "resume", "dc-test"]));
-    assert!(std::fs::read_to_string(token).unwrap().is_empty());
-    failure
-}
-
-/// The user denying the device in the browser is coded
-/// `permission-denied`.
-#[test]
-fn a_denied_device_is_coded_permission_denied() {
-    let failure = resume_refused(r#"{"error":"access_denied"}"#);
-
-    assert_eq!(failure["code"], "permission-denied", "{failure}");
-    let message = "Issue access token error (code access_denied)";
-    assert_eq!(failure["error"], message, "{failure}");
-}
-
-/// A device code the server reports expired is coded
-/// `device-code-expired`.
-#[test]
-fn an_expired_device_code_is_coded_device_code_expired() {
-    let failure = resume_refused(r#"{"error":"expired_token"}"#);
-
-    assert_eq!(failure["code"], "device-code-expired", "{failure}");
-    let message = "Issue access token error (code expired_token)";
-    assert_eq!(failure["error"], message, "{failure}");
-}
-
-/// The printed resume ends its options with `--`, so a device code
-/// beginning with `-` is still read as the code.
-#[test]
-fn the_printed_resume_takes_a_code_beginning_with_a_dash() {
-    let (addr, _polls, _h) = start_mock();
-    let dir = TempDir::new().unwrap();
-    let (config, token) = write_device_config(dir.path(), addr);
-
-    let get = ortie(&config, &["auth", "get"]);
-    assert!(get.status.success(), "{get:?}");
-    let stdout = String::from_utf8_lossy(&get.stdout);
-    let line = stdout.lines().find(|l| l.contains("auth resume")).unwrap();
-    assert!(line.ends_with(" auth resume -- 'dc-test'"), "{line}");
-
-    let resume = ortie(&config, &["auth", "resume", "--", "-dc-test"]);
-    assert!(resume.status.success(), "{resume:?}");
-    assert_eq!(stored(&token)["access_token"], "at-test");
 }

@@ -161,7 +161,7 @@ Ortie follows the [OAuth 2.1](https://datatracker.ietf.org/doc/draft-ietf-oauth-
 <details>
   <summary>Sources</summary>
 
-  Requires [Rust](https://www.rust-lang.org/tools/install) 1.89 or later:
+  Requires [Rust](https://www.rust-lang.org/tools/install) 1.92 or later:
 
   ```sh
   git clone https://github.com/pimalaya/ortie
@@ -251,7 +251,7 @@ storage.write.command = "pass insert -m -f ortie/microsoft-imap-smtp"
 
 ### Fastmail
 
-The account runs on Pimalaya's registered client. Fastmail refuses the request without the JMAP session URL in `resources`, and any `extras` but `login_hint`.
+The account runs on Pimalaya's registered client. Fastmail refuses any `extras` but `login_hint`, and the request without the servers the token is for in `resources`: the JMAP session URL below, or others of the `protected_resources` in [its metadata](https://api.fastmail.com/.well-known/oauth-authorization-server), `imap.fastmail.com` and `smtp.fastmail.com` among them.
 
 ```toml
 [accounts.fastmail]

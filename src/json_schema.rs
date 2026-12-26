@@ -63,7 +63,7 @@ pub fn registry() -> JsonSchemaRegistry {
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use crate::{cli::Cli, json_schema::registry};
 
@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn the_account_schemas_require_what_is_always_printed() {
         let schemas = registry().schemas;
-        let required = |schema: &serde_json::Value| schema["required"].clone();
+        let required = |schema: &Value| schema["required"].clone();
 
         let list = &schemas["ortie-account-list"];
         let row = &list["$defs"]["AccountListRow"];

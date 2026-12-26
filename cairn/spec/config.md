@@ -29,7 +29,7 @@ The `pkce` field SHALL accept a bool-or-string value: `true` and `"s256"` mean S
 An account MAY carry a raw `[accounts.<name>.extras]` table whose keys are wire parameter names (never kebab-renamed) and whose values are strings. Extras are forwarded verbatim into the configured grant's initiation request (the authorization URL query for the authorization code grant). This carries provider options such as Google `access_type = "offline"` without Ortie learning provider-specific logic; an extra named `resource` replaces the `resources` list on the authorization URL.
 
 ### Requirement: Resource indicators
-An account MAY carry `resources`, a list of RFC 8707 resource indicator URLs, sent as one `resource` parameter each on the authorization request and on the code exchange.
+An account MAY carry `resources`, a list of RFC 8707 resource indicators, sent as written, one `resource` parameter each, on the authorization request and on the code exchange. An indicator is a URL, or the bare hostname of a server speaking no HTTP (draft-ietf-mailmaint-oauth-public section 5.2), and is not validated: the authorization server answers a wrong one with `invalid_target`.
 
 ### Requirement: Storage commands
 An account SHALL define read and write storage as external shell commands, each keyed `command`, `cmd` its alias, as a shell line or a program and its arguments (pimalaya-config's `CommandConfig`). The read command prints the token response JSON on stdout; the write command receives it on stdin. Ortie never persists tokens itself.
@@ -62,8 +62,8 @@ The configuration path SHALL be overridden by `-c` only, repeatable, the first p
 - WHEN the configuration is loaded
 - THEN it is read from that one path, not from `C` and `\Users\me\config.toml`
 
-### Requirement: One TLS conversion, taking the ALPN list
-The `tls` table of an account SHALL hold `provider` (`rustls` or `native-tls`) and `rustls.crypto` (`ring` or `aws`), each the first the build carries when omitted, and `cert`, a PEM certificate to trust beside the platform store, and MAY hold `client.cert` and `client.key`, a PEM client certificate presented when the server asks for one (mutual TLS) and its PEM private key (PKCS#8 under native-tls), both required once `client` is given; every path is shell-expanded. These keys are the ones every Pimalaya CLI spells alike (pimalaya-config cairn/spec/toml.md). It SHALL be folded into the runtime TLS handle by a single conversion taking the ALPN list as its argument. No other code path SHALL build that handle from the configuration, so no call site can negotiate an ALPN, or none, by accident.
+### Requirement: The TLS table projects onto the net profile
+The `tls` table of an account SHALL be pimalaya-config's `net::TlsConfig`: `provider` (`rustls` or `native-tls`) and `rustls.crypto` (`ring` or `aws`), each the first the build carries when omitted, and `cert`, a PEM certificate to trust beside the platform store, and MAY hold `client.cert` and `client.key`, a PEM client certificate presented when the server asks for one (mutual TLS) and its PEM private key (PKCS#8 under native-tls), both required once `client` is given; every path is shell-expanded. These keys are the ones every Pimalaya CLI spells alike (pimalaya-config cairn/spec/net.md). When the account is taken, the table SHALL be projected once, through pimalaya-config's `net::profile_view` with no proxy table, onto the one profile of the account's io-net-std `NetView`: every connection takes the environment's proxy (loopback and `no_proxy` hosts bypassing it, the first set of `all_proxy`, `ALL_PROXY`, `https_proxy` and `HTTPS_PROXY` otherwise), and each read waits at most 60 seconds. Every exchange and every `account check` probe SHALL run on that view through the catalogue of src/app.rs; no other code path SHALL build network settings from the configuration.
 
 #### Scenario: Omitted TLS table
 - GIVEN an account with no `tls` key
@@ -71,7 +71,7 @@ The `tls` table of an account SHALL hold `provider` (`rustls` or `native-tls`) a
 - THEN the provider and the crypto are the first the binary was built with, and no extra certificate is trusted
 
 ### Requirement: ALPN is a config key
-An account MAY declare `alpn`, the list of ALPN identifiers offered during the TLS handshake. It SHALL default to empty, sending no ALPN extension, which is what an OAuth 2.0 endpoint over plain HTTPS expects; a non-empty list overrides it, `["http/1.1"]` being the one meaningful value, for a TLS middlebox refusing a handshake without ALPN. Only rustls reads it, native-tls ignoring ALPN.
+An account MAY declare `alpn`, the list of ALPN identifiers offered during the TLS handshake. It SHALL default to empty, sending no ALPN extension, which is what an OAuth 2.0 endpoint over plain HTTPS expects; a non-empty list overrides it, `["http/1.1"]` being the one meaningful value, for a TLS middlebox refusing a handshake without ALPN. Both TLS providers offer it. It SHALL be set in one place, the OAuth session every exchange runs on, and the `account check` probes SHALL offer the same list, so no call site can negotiate an ALPN, or none, by accident. `account show` prints the list as configured.
 
 ### Requirement: A bare invocation shows the help
 A bare `ortie` SHALL answer through pimalaya-cli's `clap::meet_bare_invocation`, and so SHALL `--account` with no subcommand, a half-typed command. Under `--json` it SHALL fail coded `usage-invalid`, "A command is required, see --help", exit 2, the configuration left unread. In text it SHALL show the help when a configuration exists, a broken one included, and fail with the missing configuration otherwise, which a person meets as the welcome. Nothing prompts: Ortie writes no configuration.

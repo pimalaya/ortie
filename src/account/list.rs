@@ -8,7 +8,6 @@ use std::{fmt, path::PathBuf};
 use anyhow::Result;
 use clap::Parser;
 use pimalaya_cli::{columns::Columns, printer::Printer, sanitize};
-use pimalaya_config::toml::TomlConfig;
 use schemars::JsonSchema;
 use serde::Serialize;
 

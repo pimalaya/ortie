@@ -5,17 +5,51 @@
 //! endpoint it does not configure, and an authorization redirect carrying
 //! another state than the request.
 
-mod common;
-
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::{Command, Output},
 };
 
-use serde_json::Value;
+use serde_json::{Value, from_slice};
 use tempfile::TempDir;
 
-use crate::common::*;
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, its stdin closed.
+fn ortie(config: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// The failure object a `--json` run printed, failing unless it exited
+/// with 1.
+fn json_failure(out: &Output) -> Value {
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    from_slice(&out.stdout).unwrap()
+}
 
 /// Writes an authorization code account whose endpoints point at a
 /// closed port, storing `token`.

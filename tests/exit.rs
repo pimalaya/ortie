@@ -9,7 +9,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use serde_json::{Value, json};
+use serde_json::{Value, from_str, json};
 use tempfile::TempDir;
 
 /// Runs the binary with `args` in `home`, its stdin closed.
@@ -37,7 +37,7 @@ fn a_refused_command_line_under_json_prints_the_usage_failure_object() {
     assert_eq!(output.status.code(), Some(2), "{stdout}");
     assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
 
-    let failure: Value = serde_json::from_str(&stdout).unwrap();
+    let failure: Value = from_str(&stdout).unwrap();
     assert_eq!(failure["code"], "usage-invalid", "{failure}");
     assert_eq!(failure["sources"], json!([]), "{failure}");
     assert_eq!(failure["backtrace"], Value::Null, "{failure}");
@@ -116,6 +116,6 @@ fn a_log_file_that_cannot_be_opened_is_a_failure_object() {
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stdout}");
 
-    let failure: Value = serde_json::from_str(&stdout).unwrap();
+    let failure: Value = from_str(&stdout).unwrap();
     assert_eq!(failure["error"], format!("Cannot open log file {path}"));
 }

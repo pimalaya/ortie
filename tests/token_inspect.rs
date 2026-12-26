@@ -4,18 +4,45 @@
 //! store: when the token expires, in text relative to now and in JSON as
 //! an instant, both read from the issue time and lifetime stored.
 
-mod common;
-
 use std::{
-    process::Output,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use jiff::Timestamp;
-use serde_json::Value;
+use serde_json::{Value, from_slice};
 use tempfile::TempDir;
 
-use crate::common::*;
+/// Writes a configuration holding `name` as the default account, made
+/// of `lines` and storing its token in token.json beside it through
+/// `cat` and `tee`, the file seeded with `token`. Returns the
+/// configuration and token paths.
+fn write_config(dir: &Path, name: &str, lines: &str, token: &str) -> (PathBuf, PathBuf) {
+    let token_path = dir.join("token.json");
+    fs::write(&token_path, token).unwrap();
+
+    let config = dir.join("config.toml");
+    let t = token_path.display();
+    let storage = format!(
+        "storage.read.command = [\"cat\", \"{t}\"]\nstorage.write.command = [\"tee\", \"{t}\"]"
+    );
+    let account = format!("[accounts.{name}]\ndefault = true\n{lines}\n{storage}\n");
+    fs::write(&config, account).unwrap();
+
+    (config, token_path)
+}
+
+/// Runs the built binary against `config`, its stdin closed.
+fn ortie(config: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ortie"))
+        .arg("-c")
+        .arg(config)
+        .args(args)
+        .output()
+        .unwrap()
+}
 
 /// Runs `token inspect` over a store seeded with `token`, in text then
 /// under `--json`.
@@ -41,7 +68,7 @@ fn expires_field(out: &Output) -> String {
 /// The object the JSON rendering printed.
 fn payload(out: &Output) -> Value {
     assert!(out.status.success(), "{out:?}");
-    serde_json::from_slice(&out.stdout).unwrap()
+    from_slice(&out.stdout).unwrap()
 }
 
 #[test]

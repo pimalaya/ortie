@@ -6,15 +6,13 @@
 use std::{borrow::Cow, ffi::OsStr};
 
 use anyhow::{Result, anyhow};
-use clap::{Arg, Command, Parser, builder::TypedValueParser, error::ErrorKind};
+use clap::{Arg, Command, Error, Parser, builder::TypedValueParser, error::ErrorKind};
 use pimalaya_cli::printer::Printer;
 use secrecy::SecretString;
 use url::Url;
 
-use pimalaya_config::secret::Secret;
-
 use io_oauth::{
-    client::Oauth20ClientStd,
+    client::Oauth20Run,
     rfc6749::{
         access_token_request::Oauth20AccessTokenRequestParams,
         auth_response::{Oauth20AuthParams, Oauth20AuthParamsValidationError},
@@ -26,6 +24,7 @@ use io_oauth::{
 
 use crate::{
     account::Account,
+    app::App,
     auth::get::{complete_device_token_poll, report_token_issued},
     config::GrantConfig,
     error::{self, ErrorCode},
@@ -138,7 +137,10 @@ impl AuthResumeCommand {
             }
         };
 
-        let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
+        let mut app = App::with_terminal(&account.net);
+
+        let mut session = account.oauth_session(token_endpoint);
+        session.client_secret = account.client_secret(&mut app)?;
 
         let redirect_uri = self
             .redirect_uri
@@ -151,18 +153,16 @@ impl AuthResumeCommand {
                     .map(|uri| Cow::Owned(uri.to_string()))
             });
 
-        let mut client =
-            Oauth20ClientStd::connect(token_endpoint, &account.tls, account.client_id.clone())?;
-        client.client_secret = client_secret;
-
-        let res = client.request_access_token(Oauth20AccessTokenRequestParams {
+        let params = Oauth20AccessTokenRequestParams {
             code,
             redirect_uri,
             client_id: account.client_id.as_str().into(),
             client_secret: None,
             pkce_code_verifier: self.pkce.as_ref().map(Cow::Borrowed),
-            resource: account.resources.clone(),
-        })?;
+            resource: account.resources.iter().map(Into::into).collect(),
+        };
+
+        let res = app.oauth20_access_token_request(&mut session, params)?;
 
         match res {
             Ok(res) => printer.out(report_token_issued(account, &res)?),
@@ -237,11 +237,11 @@ impl TypedValueParser for PkceCodeVerifierParser {
         cmd: &Command,
         arg: Option<&Arg>,
         value: &OsStr,
-    ) -> Result<Self::Value, clap::Error> {
+    ) -> Result<Self::Value, Error> {
         Oauth20PkceCodeVerifier::try_from(value.as_encoded_bytes()).map_err(|err| {
             let arg = arg.map(ToString::to_string).unwrap_or_default();
             let message = format!("invalid value for '{arg}': {err}\n");
-            clap::Error::raw(ErrorKind::ValueValidation, message).with_cmd(cmd)
+            Error::raw(ErrorKind::ValueValidation, message).with_cmd(cmd)
         })
     }
 }

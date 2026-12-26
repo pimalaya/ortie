@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
 use base64_codec::codec::{Base64Alphabet, Base64Codec};
 use clap::Parser;
 use pimalaya_cli::{
@@ -34,10 +34,8 @@ use secrecy::ExposeSecret;
 use serde::{Serialize, Serializer};
 use url::{Host, Url};
 
-use pimalaya_config::secret::Secret;
-
 use io_oauth::{
-    client::{Oauth20ClientStd, await_redirect_on},
+    client::{Oauth20Run, redirect::oauth20_redirect_await_on},
     rfc6749::{
         auth_request::Oauth20AuthRequestParams,
         client_credentials::Oauth20ClientCredentialsRequestParams,
@@ -59,6 +57,7 @@ use io_oauth::{
 
 use crate::{
     account::{Account, bind_loopback},
+    app::App,
     auth::{disclosure::AuthDisclosure, resume::AuthResumeCommand},
     config::{GrantConfig, PkceConfig},
     error,
@@ -209,7 +208,11 @@ impl AuthGetCommand {
 
         let redirected = listener.and_then(|listener| {
             if !interrupt_handoff {
-                return Ok(await_redirect_on(&listener, &redirect_uri, Some(&state))?);
+                return Ok(oauth20_redirect_await_on(
+                    &listener,
+                    &redirect_uri,
+                    Some(&state),
+                )?);
             }
 
             let shutdown = Shutdown::install()?;
@@ -218,7 +221,8 @@ impl AuthGetCommand {
             let expected = state.clone();
 
             thread::spawn(move || {
-                let _ = sender.send(await_redirect_on(&listener, &uri, Some(&expected)));
+                let redirected = oauth20_redirect_await_on(&listener, &uri, Some(&expected));
+                let _ = sender.send(redirected);
             });
 
             loop {
@@ -320,7 +324,7 @@ pub(crate) fn authorization_request(
         scope: BTreeSet::from_iter(account.scopes.iter().map(Into::into)),
         state: Some(Cow::Borrowed(&state)),
         pkce_code_challenge: pkce.as_ref().map(Cow::Borrowed),
-        resource: account.resources.clone(),
+        resource: account.resources.iter().map(Into::into).collect(),
         extras: account
             .extras
             .iter()
@@ -514,7 +518,7 @@ fn execute_device(
             println!();
             println!("Once authorized, run:");
             println!();
-            println!("  {invocation} auth resume -- {}", quote(&view.device_code));
+            println!("  {}", resume_line(invocation, &view.device_code));
         }
         return Ok(());
     }
@@ -543,15 +547,12 @@ pub(crate) fn request_device_authorization(
         scope: BTreeSet::from_iter(account.scopes.iter().map(|s| Cow::from(s.as_str()))),
     };
 
-    let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
-    let mut device_client = Oauth20ClientStd::connect(
-        device_endpoint.clone(),
-        &account.tls,
-        account.client_id.clone(),
-    )?;
-    device_client.client_secret = client_secret;
+    let mut app = App::with_terminal(&account.net);
 
-    let device = match device_client.request_device_auth(&device_endpoint, params)? {
+    let mut session = account.oauth_session(token_endpoint.clone());
+    session.client_secret = account.client_secret(&mut app)?;
+
+    let device = match app.oauth20_device_auth_request(&mut session, &device_endpoint, params)? {
         Ok(device) => device,
         Err(res) => {
             return Err(error::oauth_error(
@@ -574,17 +575,14 @@ pub(crate) fn complete_device_token_poll(
     token_endpoint: &Url,
     device: &Oauth20DeviceAuthSuccessParams,
 ) -> Result<TokenIssuedOutput> {
-    let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
-    let mut client = Oauth20ClientStd::connect(
-        token_endpoint.clone(),
-        &account.tls,
-        account.client_id.clone(),
-    )?;
-    client.client_secret = client_secret;
+    let mut app = App::with_terminal(&account.net);
+
+    let mut session = account.oauth_session(token_endpoint.clone());
+    session.client_secret = account.client_secret(&mut app)?;
 
     // NOTE: the outer Result is the transport, the inner one the token
     // body the server answered with.
-    match client.await_device_access_token(&account.tls, device) {
+    match app.oauth20_device_access_token_await(&mut session, device) {
         Ok(Ok(res)) => report_token_issued(account, &res),
         Ok(Err(res)) => Err(error::oauth_error(
             "Issue access token error",
@@ -632,8 +630,8 @@ pub(crate) fn request_client_credentials_token(
         return Err(error::endpoint_missing("endpoints.token"));
     };
 
-    let mut client =
-        Oauth20ClientStd::connect(token_endpoint, &account.tls, account.client_id.clone())?;
+    let mut app = App::with_terminal(&account.net);
+    let mut session = account.oauth_session(token_endpoint);
 
     if account.grant == GrantConfig::ClientCredentialsJwt {
         let Some(key_path) = account.client_key.clone() else {
@@ -659,18 +657,9 @@ pub(crate) fn request_client_credentials_token(
             }
         };
 
-        // NOTE: the CSRF state generator is the random source of the
-        // unique jti, re-encoded in URL-safe base64.
-        let jti = base64_url(Oauth20State::default().expose());
+        let claims = assertion_claims(&account.client_id);
 
-        let claims = Oauth20JwtBearerClaims {
-            iss: account.client_id.as_str().into(),
-            sub: Some(account.client_id.as_str().into()),
-            jti: Some(jti.into()),
-            ..Default::default()
-        };
-
-        let assertion = client.sign_jwt_bearer_assertion(
+        let assertion = session.jwt_bearer_assertion_sign(
             &key,
             claims,
             x5t.as_deref(),
@@ -680,31 +669,54 @@ pub(crate) fn request_client_credentials_token(
         // NOTE: the assertion authenticates the client, so the secret
         // stays unset: the Basic header it would produce conflicts with
         // the assertion.
-        let res = client.request_jwt_bearer_client_credentials(
-            Oauth20JwtBearerClientCredentialsRequestParams {
-                client_id: Some(account.client_id.as_str().into()),
-                scope: account.scopes.iter().map(Into::into).collect(),
-                client_assertion: assertion,
-            },
-        )?;
+        let params = Oauth20JwtBearerClientCredentialsRequestParams {
+            client_id: Some(account.client_id.as_str().into()),
+            scope: account.scopes.iter().map(Into::into).collect(),
+            client_assertion: assertion,
+        };
+
+        let res = app.oauth20_jwt_bearer_client_credentials_request(&mut session, params)?;
 
         Ok(res)
     } else {
-        let client_secret = account.client_secret.clone().map(Secret::get).transpose()?;
-        client.client_secret = client_secret;
+        session.client_secret = account.client_secret(&mut app)?;
 
-        let res = client.request_client_credentials(Oauth20ClientCredentialsRequestParams {
+        let params = Oauth20ClientCredentialsRequestParams {
             scope: account.scopes.iter().map(Into::into).collect(),
-        })?;
+        };
+
+        let res = app.oauth20_client_credentials_request(&mut session, params)?;
 
         Ok(res)
     }
 }
 
+/// The claims ortie puts in a client assertion of `client_id`: the
+/// client as issuer and subject, and a `jti` drawn at each call from the
+/// CSRF state generator, in URL-safe base64, so no two assertions are
+/// alike. The audience and the validity are set by the signing.
+fn assertion_claims(client_id: &str) -> Oauth20JwtBearerClaims<'_> {
+    let jti = base64_url(Oauth20State::default().expose());
+
+    Oauth20JwtBearerClaims {
+        iss: client_id.into(),
+        sub: Some(client_id.into()),
+        jti: Some(jti.into()),
+        ..Default::default()
+    }
+}
+
+/// The line a handed-off device flow prints for its resume: the
+/// invocation's `auth resume`, its options ended by `--` so a device code
+/// beginning with `-` is still read as the code, which is quoted.
+fn resume_line(invocation: &str, device_code: &str) -> String {
+    format!("{invocation} auth resume -- {}", quote(device_code))
+}
+
 /// The DER bytes of a PEM or DER encoded certificate, the PEM armor
 /// being decoded when present.
 fn certificate_der(bytes: Vec<u8>) -> Result<Vec<u8>> {
-    let Ok(text) = core::str::from_utf8(&bytes) else {
+    let Ok(text) = str::from_utf8(&bytes) else {
         return Ok(bytes);
     };
 
@@ -753,7 +765,7 @@ pub(crate) fn client_credentials_error(
     grant: GrantConfig,
     action: &str,
     res: Oauth20AccessTokenErrorParams,
-) -> anyhow::Error {
+) -> Error {
     let Oauth20AccessTokenErrorParams {
         error,
         error_description,
@@ -837,5 +849,62 @@ impl fmt::Display for DeviceAuthorization {
             Some(uri) => writeln!(f, "Open the link and check the code {code}:\n\n  {uri}"),
             None => writeln!(f, "Open the link and enter the code {code}:\n\n  {uri}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64_codec::codec::Base64Codec;
+
+    use crate::auth::get::{assertion_claims, certificate_der, resume_line};
+
+    /// The client is issuer and subject, the scope rides the request body
+    /// rather than the claims, and each assertion draws its own URL-safe
+    /// `jti`.
+    #[test]
+    fn each_assertion_names_the_client_with_a_fresh_jti() {
+        let first = assertion_claims("app-id");
+        let second = assertion_claims("app-id");
+
+        assert_eq!(first.iss, "app-id");
+        assert_eq!(first.sub.as_deref(), Some("app-id"));
+        assert!(first.scope.is_empty());
+
+        let jti = first.jti.as_deref().unwrap();
+        let url_safe = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+        assert!(!jti.is_empty() && jti.bytes().all(url_safe), "{jti}");
+        assert_ne!(first.jti, second.jti);
+    }
+
+    /// A certificate reads as DER whether it was stored armored in PEM
+    /// or bare.
+    #[test]
+    fn a_certificate_is_read_from_pem_or_der() {
+        let der = b"example-cert-der".to_vec();
+        assert_eq!(certificate_der(der.clone()).unwrap(), der);
+
+        let mut body = Vec::new();
+        Base64Codec::default().encode_vec(&der, &mut body);
+        let body = String::from_utf8(body).unwrap();
+        let pem = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
+        assert_eq!(certificate_der(pem.into_bytes()).unwrap(), der);
+
+        let garbled = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n";
+        let err = certificate_der(garbled.as_bytes().to_vec()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Invalid base64 in PEM client certificate body"
+        );
+    }
+
+    /// The printed resume ends its options with `--`, so a device code
+    /// beginning with `-` is still read as the code.
+    #[test]
+    fn the_printed_resume_ends_its_options_before_the_code() {
+        assert_eq!(
+            resume_line("ortie -a work", "dc-test"),
+            "ortie -a work auth resume -- 'dc-test'"
+        );
+        assert!(resume_line("ortie", "-dc-test").ends_with(" -- '-dc-test'"));
     }
 }
