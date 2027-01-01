@@ -187,15 +187,24 @@ Override the path with `-c <PATH>`, repeated to merge several files.
 
 ### Google
 
-The account runs on Pimalaya's Google application, a Desktop client whose secret is not confidential. It is in production and pending Google's verification: until it is verified, Google shows an unverified-app warning at consent and caps it at 100 users. It serves Gmail (API, IMAP and SMTP), Google Calendar (API and CalDAV), Google Contacts (People API) and Google Tasks; CardDAV needs a Desktop client of your own with the `https://www.googleapis.com/auth/carddav` scope.
+> [!WARNING]
+> From 1 February 2027, [Google's terms](https://workspace.google.com/terms/ai-tools) ask an AI agent to go through [Google's own MCP servers](https://developers.google.com/workspace/guides/configure-mcp-servers), not through a tool like Ortie. So do not run `ortie mcp` on a Google account, nor let an agent run Ortie there. The only exception is an internal use certified by the administrator of your Google Workspace.
 
-Before the sign-in, `auth get` shows which Google data the application accesses and how it is used, then asks you to agree; outside a terminal, or with `--json`, pass `--agree-data-use` once you have read it (see the [privacy policy](https://pimalaya.org/privacy/)).
+Pimalaya's own Google application leaves Ortie for now: Google asks a yearly security assessment per application, and the Android app goes first ([the whole story](https://blog.pimalaya.org/waiting-for-google/)). So this account runs on a client of your own, in what Google calls [Personal mode](https://support.google.com/cloud/answer/15544987#personal-mode-onboarding): it signs in the one Google account that created it, with no verification, no warning at consent and no token expiring after 7 days.
+
+1. Open the [Personal mode page](https://console.cloud.google.com/auth/overview/personal) with the Google account Ortie signs in to, choose the **Desktop app** type, leave "Use this client for an AI-powered agent" unticked if the page shows it, and continue.
+2. Copy the client ID and the client secret into the account below. Google shows the secret only once.
+3. In the [API library](https://console.cloud.google.com/apis/library), enable for that project the APIs you use: Gmail, Google Calendar, People, Google Tasks, and CalDAV or CardDAV if you go through them. CardDAV also needs the `https://www.googleapis.com/auth/carddav` scope.
+
+In a Google Workspace organization, an administrator may have to allow the client first.
+
+An account still on Pimalaya's Google client, `803561575535-41415ghqi04uibrl6t5umg3p27stdhqr`, stops working on 15 January 2027: put your own client in its place, then run `ortie auth get` again.
 
 ```toml
 [accounts.google]
 
-client-id = "803561575535-41415ghqi04uibrl6t5umg3p27stdhqr.apps.googleusercontent.com"
-client-secret.raw = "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"
+client-id = ""
+client-secret.raw = ""
 extras.access_type = "offline"
 endpoints.authorization = "https://accounts.google.com/o/oauth2/v2/auth"
 endpoints.token = "https://oauth2.googleapis.com/token"

@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - Changed the errors of a network exchange to read as their chain, one level per message, the causes in `sources`.
 
+- Changed the README's Google account to a client of your own, created in Google's Personal mode: Pimalaya's application leaves Ortie until the command-line tools can go through Google's verification, and stops working on 15 January 2027.
+
 - Changed the minimum Rust version to 1.92 (from 1.89), the one io-net-std declares.
 
 - Changed a connect and each write to wait one minute at most, where they waited as long as the system let them (over two minutes on Linux for a connect).
